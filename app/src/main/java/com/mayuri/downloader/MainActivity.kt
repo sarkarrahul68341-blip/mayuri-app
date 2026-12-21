@@ -132,16 +132,39 @@ class MainActivity : AppCompatActivity() {
 
             val formats = obj.optJSONArray("formats")
             if (formats != null && formats.length() > 0) {
+                val list = mutableListOf<JSONObject>()
                 for (i in 0 until formats.length()) {
                     val f = formats.getJSONObject(i)
-                    val downloadUrl = f.optString("url", "")
-                    if (downloadUrl.isEmpty()) continue
+                    if (f.optString("url", "").isNotEmpty()) {
+                        list.add(f)
+                    }
+                }
 
-                    val label = f.optString("quality", f.optString("format_note", "Download"))
+                // Sabse high quality (HD / 1080p / 720p) upar dikhane ke liye sort
+                list.sortByDescending { it.optInt("height", 0) }
+
+                for (f in list) {
+                    val downloadUrl = f.optString("url", "")
+                    val height = f.optInt("height", 0)
+                    val quality = f.optString("quality", "").ifBlank { f.optString("format_note", "") }
                     val ext = f.optString("ext", "mp4")
 
+                    val label = when {
+                        height >= 1080 -> "${height}p Full HD"
+                        height >= 720 -> "${height}p HD"
+                        height > 0 -> "${height}p"
+                        quality.isNotBlank() -> quality
+                        else -> "Standard"
+                    }
+
+                    val sizeBytes = f.optLong("filesize", f.optLong("filesize_approx", 0L))
+                    val sizeText = if (sizeBytes > 0) {
+                        val mb = sizeBytes / (1024.0 * 1024.0)
+                        String.format(" • %.1f MB", mb)
+                    } else ""
+
                     val btn = MaterialButton(this).apply {
-                        text = "Download $label ($ext)"
+                        text = "Download $label ($ext)$sizeText"
                         layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -176,6 +199,7 @@ class MainActivity : AppCompatActivity() {
             val safeTitle = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(50)
             val fileName = "${safeTitle}_${System.currentTimeMillis()}.$ext"
             val request = DownloadManager.Request(Uri.parse(url))
+                .addRequestHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .setTitle(title)
                 .setDescription("Downloading via Mayuri")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
