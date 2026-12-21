@@ -1,11 +1,12 @@
 package com.mayuri.downloader
 
-import android.app.DownloadManager
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
-import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -25,6 +26,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -33,7 +36,9 @@ class MainActivity : AppCompatActivity() {
     private val apiUrl = "https://mauyri-api-production.up.railway.app/info"
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     private lateinit var etUrl: TextInputEditText
@@ -73,7 +78,7 @@ class MainActivity : AppCompatActivity() {
         btnFetch.setOnClickListener {
             val videoUrl = etUrl.text?.toString()?.trim().orEmpty()
             if (videoUrl.isEmpty()) {
-                showError("Please paste a video link first")
+                showStatus("Please paste a video link first", isError = true)
                 return@setOnClickListener
             }
             fetchVideoInfo(videoUrl)
@@ -100,7 +105,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     btnFetch.isEnabled = true
                     progressBar.visibility = View.GONE
-                    showError("Network error: ${e.message}")
+                    showStatus("Network error: ${e.message}", isError = true)
                 }
             }
 
@@ -110,7 +115,7 @@ class MainActivity : AppCompatActivity() {
                     btnFetch.isEnabled = true
                     progressBar.visibility = View.GONE
                     if (!response.isSuccessful) {
-                        showError("Server error (${response.code})")
+                        showStatus("Server error (${response.code})", isError = true)
                         return@runOnUiThread
                     }
                     parseAndShowResult(responseText)
@@ -140,21 +145,24 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // Sabse high quality (HD / 1080p / 720p) upar dikhane ke liye sort
                 list.sortByDescending { it.optInt("height", 0) }
 
-                for (f in list) {
+                for ((index, f) in list.withIndex()) {
                     val downloadUrl = f.optString("url", "")
                     val height = f.optInt("height", 0)
-                    val quality = f.optString("quality", "").ifBlank { f.optString("format_note", "") }
+                    val resolution = f.optString("resolution", "")
+                    val quality = f.optString("quality", "")
+                        .ifBlank { f.optString("format_note", "") }
+                        .ifBlank { f.optString("format_id", "") }
                     val ext = f.optString("ext", "mp4")
 
                     val label = when {
                         height >= 1080 -> "${height}p Full HD"
                         height >= 720 -> "${height}p HD"
                         height > 0 -> "${height}p"
-                        quality.isNotBlank() -> quality
-                        else -> "Standard"
+                        resolution.isNotBlank() && resolution != "null" -> resolution
+                        quality.isNotBlank() && quality != "null" -> quality
+                        else -> "Option ${index + 1}"
                     }
 
                     val sizeBytes = f.optLong("filesize", f.optLong("filesize_approx", 0L))
@@ -170,7 +178,7 @@ class MainActivity : AppCompatActivity() {
                             LinearLayout.LayoutParams.WRAP_CONTENT
                         ).apply { topMargin = 12 }
                         setOnClickListener {
-                            startDownload(downloadUrl, title, ext)
+                            downloadDirectly(downloadUrl, title, ext)
                         }
                     }
                     llFormats.addView(btn)
@@ -181,40 +189,92 @@ class MainActivity : AppCompatActivity() {
                 if (directUrl.isNotEmpty()) {
                     val btn = MaterialButton(this).apply {
                         text = "Download Video"
-                        setOnClickListener { startDownload(directUrl, title, "mp4") }
+                        setOnClickListener { downloadDirectly(directUrl, title, "mp4") }
                     }
                     llFormats.addView(btn)
                     cardResult.visibility = View.VISIBLE
                 } else {
-                    showError("No downloadable formats found")
+                    showStatus("No downloadable formats found", isError = true)
                 }
             }
         } catch (e: Exception) {
-            showError("Failed to read video info: ${e.message}")
+            showStatus("Failed to read video info: ${e.message}", isError = true)
         }
     }
 
-    private fun startDownload(url: String, title: String, ext: String) {
-        try {
-            val safeTitle = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(50)
-            val fileName = "${safeTitle}_${System.currentTimeMillis()}.$ext"
-            val request = DownloadManager.Request(Uri.parse(url))
-                .addRequestHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .setTitle(title)
-                .setDescription("Downloading via Mayuri")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+    private fun downloadDirectly(url: String, title: String, ext: String) {
+        val safeTitle = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(50)
+        val fileName = "${safeTitle}_${System.currentTimeMillis()}.$ext"
+        val mimeType = if (ext.equals("m4a", true) || ext.equals("mp3", true)) "audio/$ext" else "video/mp4"
 
-            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(request)
-            Toast.makeText(this, "Download started!", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Download error: ${e.message}", Toast.LENGTH_LONG).show()
-        }
+        progressBar.visibility = View.VISIBLE
+        showStatus("Downloading... please wait", isError = false)
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+            .header("Accept", "*/*")
+            .build()
+
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    progressBar.visibility = View.GONE
+                    showStatus("Download failed: ${e.message}", isError = true)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (!response.isSuccessful) {
+                    runOnUiThread {
+                        progressBar.visibility = View.GONE
+                        showStatus("Download failed (HTTP ${response.code})", isError = true)
+                    }
+                    return
+                }
+
+                try {
+                    val body = response.body ?: throw IOException("Empty response body")
+                    val input = body.byteStream()
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                        }
+                        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IOException("Could not create file in Downloads")
+
+                        contentResolver.openOutputStream(uri)?.use { output ->
+                            input.copyTo(output)
+                        } ?: throw IOException("Could not open output stream")
+                    } else {
+                        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                        val file = File(dir, fileName)
+                        FileOutputStream(file).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+
+                    runOnUiThread {
+                        progressBar.visibility = View.GONE
+                        showStatus("Saved to Downloads: $fileName", isError = false)
+                        Toast.makeText(this@MainActivity, "Download complete!", Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        progressBar.visibility = View.GONE
+                        showStatus("Save error: ${e.message}", isError = true)
+                    }
+                }
+            }
+        })
     }
 
-    private fun showError(msg: String) {
+    private fun showStatus(msg: String, isError: Boolean) {
         tvStatus.text = msg
+        tvStatus.setTextColor(if (isError) 0xFFD9534F.toInt() else 0xFF28A745.toInt())
         tvStatus.visibility = View.VISIBLE
     }
 }
