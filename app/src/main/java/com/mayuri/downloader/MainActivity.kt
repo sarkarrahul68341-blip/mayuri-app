@@ -3,11 +3,17 @@ package com.mayuri.downloader
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -51,6 +57,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvTitle: TextView
     private lateinit var llFormats: LinearLayout
 
+    // 3D Supported Platforms section
+    private var platformsContainer: LinearLayout? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -64,6 +73,18 @@ class MainActivity : AppCompatActivity() {
         ivThumbnail = findViewById(R.id.ivThumbnail)
         tvTitle = findViewById(R.id.tvTitle)
         llFormats = findViewById(R.id.llFormats)
+
+        // Make video title clearly visible on dark card
+        tvTitle.setTextColor(Color.WHITE)
+
+        // Give buttons a 3D elevated feel
+        btnPaste.elevation = dpToPx(6).toFloat()
+        btnFetch.elevation = dpToPx(8).toFloat()
+        cardResult.cardElevation = dpToPx(12).toFloat()
+        cardResult.radius = dpToPx(20).toFloat()
+
+        // Dynamically add 3D Supported Platforms grid on the home screen
+        add3DSupportedPlatformsSection()
 
         btnPaste.setOnClickListener {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -85,10 +106,127 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun add3DSupportedPlatformsSection() {
+        val parentLayout = cardResult.parent as? ViewGroup ?: return
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dpToPx(24)
+                bottomMargin = dpToPx(16)
+            }
+        }
+
+        val heading = TextView(this).apply {
+            text = "Supported Platforms"
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#2B2B3D"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dpToPx(12)
+                leftMargin = dpToPx(4)
+            }
+        }
+        container.addView(heading)
+
+        val grid = GridLayout(this).apply {
+            columnCount = 2
+            rowCount = 3
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val platforms = listOf(
+            Triple("Instagram", "Reels • Stories • Posts", intArrayOf(Color.parseColor("#F58529"), Color.parseColor("#DD2A7B"), Color.parseColor("#8134AF"))),
+            Triple("Facebook", "Reels • Watch • HD", intArrayOf(Color.parseColor("#1877F2"), Color.parseColor("#0C4A9E"))),
+            Triple("YouTube", "Shorts • Full HD", intArrayOf(Color.parseColor("#FF0000"), Color.parseColor("#B30000"))),
+            Triple("X / Twitter", "Videos • GIFs", intArrayOf(Color.parseColor("#2C3E50"), Color.parseColor("#000000"))),
+            Triple("Pinterest", "Pins • Videos", intArrayOf(Color.parseColor("#E60023"), Color.parseColor("#990017"))),
+            Triple("Threads", "Videos • Clips", intArrayOf(Color.parseColor("#434343"), Color.parseColor("#111111")))
+        )
+
+        for ((name, subtitle, colors) in platforms) {
+            val card = MaterialCardView(this).apply {
+                radius = dpToPx(18).toFloat()
+                cardElevation = dpToPx(8).toFloat()
+                strokeWidth = dpToPx(1)
+                strokeColor = Color.parseColor("#40FFFFFF")
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = 0
+                    height = dpToPx(86)
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(6))
+                }
+            }
+
+            val gradientBg = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                colors
+            ).apply {
+                cornerRadius = dpToPx(18).toFloat()
+            }
+
+            val inner = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = gradientBg
+                setPadding(dpToPx(16), dpToPx(12), dpToPx(16), dpToPx(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+
+            val tvName = TextView(this).apply {
+                text = name
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }
+
+            val tvSub = TextView(this).apply {
+                text = subtitle
+                textSize = 11f
+                setTextColor(Color.parseColor("#E6FFFFFF"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dpToPx(4) }
+            }
+
+            inner.addView(tvName)
+            inner.addView(tvSub)
+            card.addView(inner)
+            grid.addView(card)
+        }
+
+        container.addView(grid)
+        parentLayout.addView(container)
+        platformsContainer = container
+    }
+
+    private fun resetToHome() {
+        cardResult.visibility = View.GONE
+        tvStatus.visibility = View.GONE
+        progressBar.visibility = View.GONE
+        llFormats.removeAllViews()
+        etUrl.setText("")
+        platformsContainer?.visibility = View.VISIBLE
+    }
+
     private fun fetchVideoInfo(videoUrl: String) {
         progressBar.visibility = View.VISIBLE
         tvStatus.visibility = View.GONE
         cardResult.visibility = View.GONE
+        platformsContainer?.visibility = View.GONE
         llFormats.removeAllViews()
         btnFetch.isEnabled = false
 
@@ -105,6 +243,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     btnFetch.isEnabled = true
                     progressBar.visibility = View.GONE
+                    platformsContainer?.visibility = View.VISIBLE
                     showStatus("Network error: ${e.message}", isError = true)
                 }
             }
@@ -115,6 +254,7 @@ class MainActivity : AppCompatActivity() {
                     btnFetch.isEnabled = true
                     progressBar.visibility = View.GONE
                     if (!response.isSuccessful) {
+                        platformsContainer?.visibility = View.VISIBLE
                         showStatus("Server error (${response.code})", isError = true)
                         return@runOnUiThread
                     }
@@ -131,6 +271,8 @@ class MainActivity : AppCompatActivity() {
             val thumbnail = obj.optString("thumbnail", "")
 
             tvTitle.text = title
+            tvTitle.setTextColor(Color.WHITE)
+
             if (thumbnail.isNotEmpty()) {
                 Glide.with(this).load(thumbnail).into(ivThumbnail)
             }
@@ -173,32 +315,62 @@ class MainActivity : AppCompatActivity() {
 
                     val btn = MaterialButton(this).apply {
                         text = "Download $label ($ext)$sizeText"
+                        elevation = dpToPx(6).toFloat()
+                        cornerRadius = dpToPx(16)
                         layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { topMargin = 12 }
+                        ).apply { topMargin = dpToPx(8) }
                         setOnClickListener {
                             downloadDirectly(downloadUrl, title, ext)
                         }
                     }
                     llFormats.addView(btn)
                 }
+
+                // Add Cancel button at the bottom of the preview card
+                llFormats.addView(createCancelButton())
                 cardResult.visibility = View.VISIBLE
             } else {
                 val directUrl = obj.optString("url", "")
                 if (directUrl.isNotEmpty()) {
                     val btn = MaterialButton(this).apply {
                         text = "Download Video"
+                        elevation = dpToPx(6).toFloat()
+                        cornerRadius = dpToPx(16)
                         setOnClickListener { downloadDirectly(directUrl, title, "mp4") }
                     }
                     llFormats.addView(btn)
+                    llFormats.addView(createCancelButton())
                     cardResult.visibility = View.VISIBLE
                 } else {
+                    platformsContainer?.visibility = View.VISIBLE
                     showStatus("No downloadable formats found", isError = true)
                 }
             }
         } catch (e: Exception) {
+            platformsContainer?.visibility = View.VISIBLE
             showStatus("Failed to read video info: ${e.message}", isError = true)
+        }
+    }
+
+    private fun createCancelButton(): MaterialButton {
+        return MaterialButton(this).apply {
+            text = "Cancel / Close"
+            setBackgroundColor(Color.parseColor("#D9534F"))
+            setTextColor(Color.WHITE)
+            elevation = dpToPx(6).toFloat()
+            cornerRadius = dpToPx(16)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dpToPx(14)
+                bottomMargin = dpToPx(4)
+            }
+            setOnClickListener {
+                resetToHome()
+            }
         }
     }
 
@@ -276,5 +448,9 @@ class MainActivity : AppCompatActivity() {
         tvStatus.text = msg
         tvStatus.setTextColor(if (isError) 0xFFD9534F.toInt() else 0xFF28A745.toInt())
         tvStatus.visibility = View.VISIBLE
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return (dp * resources.displayMetrics.density).toInt()
     }
 }
