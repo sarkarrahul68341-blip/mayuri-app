@@ -1,0 +1,679 @@
+package com.mayuri.downloader
+
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.GridLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import com.bumptech.glide.Glide
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.textfield.TextInputEditText
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.util.concurrent.TimeUnit
+
+class MainActivity : AppCompatActivity() {
+
+    private val apiUrl = "https://mauyri-api-production.up.railway.app/info"
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private lateinit var etUrl: TextInputEditText
+    private lateinit var btnPaste: MaterialButton
+    private lateinit var btnFetch: MaterialButton
+    private lateinit var progressBar: ProgressBar
+    private lateinit var tvStatus: TextView
+    private lateinit var cardResult: MaterialCardView
+    private lateinit var ivThumbnail: ImageView
+    private lateinit var tvTitle: TextView
+    private lateinit var llFormats: LinearLayout
+
+    private var platformsContainer: LinearLayout? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        etUrl = findViewById(R.id.etUrl)
+        btnPaste = findViewById(R.id.btnPaste)
+        btnFetch = findViewById(R.id.btnFetch)
+        progressBar = findViewById(R.id.progressBar)
+        tvStatus = findViewById(R.id.tvStatus)
+        cardResult = findViewById(R.id.cardResult)
+        ivThumbnail = findViewById(R.id.ivThumbnail)
+        tvTitle = findViewById(R.id.tvTitle)
+        llFormats = findViewById(R.id.llFormats)
+
+        // Fix link input text & hint visibility
+        etUrl.setTextColor(Color.parseColor("#1E1E2E"))
+        etUrl.setHintTextColor(Color.parseColor("#6E6E85"))
+
+        // Fix Paste button visibility (High contrast 3D look)
+        btnPaste.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#5B46E8"))
+        btnPaste.setTextColor(Color.WHITE)
+        btnPaste.strokeWidth = 0
+        btnPaste.elevation = dpToPx(6).toFloat()
+
+        // Get Media button 3D polish
+        btnFetch.text = "Get Media"
+        btnFetch.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2B2B3D"))
+        btnFetch.setTextColor(Color.WHITE)
+        btnFetch.elevation = dpToPx(8).toFloat()
+
+        // Video/Photo card polish
+        tvTitle.setTextColor(Color.WHITE)
+        cardResult.cardElevation = dpToPx(12).toFloat()
+        cardResult.radius = dpToPx(20).toFloat()
+
+        // Add 3D Supported Platforms (Videos + Photos)
+        add3DSupportedPlatformsSection()
+
+        btnPaste.setOnClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+            if (!text.isNullOrBlank()) {
+                etUrl.setText(text.trim())
+            } else {
+                Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        btnFetch.setOnClickListener {
+            val mediaUrl = etUrl.text?.toString()?.trim().orEmpty()
+            if (mediaUrl.isEmpty()) {
+                showStatus("Please paste a video or photo link first", isError = true)
+                return@setOnClickListener
+            }
+            fetchMediaInfo(mediaUrl)
+        }
+    }
+
+    private fun add3DSupportedPlatformsSection() {
+        val parentLayout = cardResult.parent as? ViewGroup ?: return
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dpToPx(24)
+                bottomMargin = dpToPx(16)
+            }
+        }
+
+        val heading = TextView(this).apply {
+            text = "Supported Platforms (Videos & Photos)"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#2B2B3D"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dpToPx(12)
+                leftMargin = dpToPx(4)
+            }
+        }
+        container.addView(heading)
+
+        val grid = GridLayout(this).apply {
+            columnCount = 2
+            rowCount = 3
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val platforms = listOf(
+            Triple("Instagram", "Reels • Stories • Photos", intArrayOf(Color.parseColor("#F58529"), Color.parseColor("#DD2A7B"), Color.parseColor("#8134AF"))),
+            Triple("Facebook", "Reels • Videos • Photos", intArrayOf(Color.parseColor("#1877F2"), Color.parseColor("#0C4A9E"))),
+            Triple("YouTube", "Shorts • HD • Thumbnails", intArrayOf(Color.parseColor("#FF0000"), Color.parseColor("#B30000"))),
+            Triple("X / Twitter", "Videos • GIFs • Photos", intArrayOf(Color.parseColor("#2C3E50"), Color.parseColor("#000000"))),
+            Triple("Pinterest", "Videos • HD Photos", intArrayOf(Color.parseColor("#E60023"), Color.parseColor("#990017"))),
+            Triple("Threads", "Videos • Bulk Photos", intArrayOf(Color.parseColor("#434343"), Color.parseColor("#111111")))
+        )
+
+        for ((name, subtitle, colors) in platforms) {
+            val card = MaterialCardView(this).apply {
+                radius = dpToPx(18).toFloat()
+                cardElevation = dpToPx(8).toFloat()
+                strokeWidth = dpToPx(1)
+                strokeColor = Color.parseColor("#40FFFFFF")
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = 0
+                    height = dpToPx(86)
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(6))
+                }
+            }
+
+            val gradientBg = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                colors
+            ).apply {
+                cornerRadius = dpToPx(18).toFloat()
+            }
+
+            val inner = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = gradientBg
+                setPadding(dpToPx(14), dpToPx(12), dpToPx(14), dpToPx(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+
+            val tvName = TextView(this).apply {
+                text = name
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }
+
+            val tvSub = TextView(this).apply {
+                text = subtitle
+                textSize = 11f
+                setTextColor(Color.parseColor("#E6FFFFFF"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dpToPx(4) }
+            }
+
+            inner.addView(tvName)
+            inner.addView(tvSub)
+            card.addView(inner)
+            grid.addView(card)
+        }
+
+        container.addView(grid)
+        parentLayout.addView(container)
+        platformsContainer = container
+    }
+
+    private fun resetToHome() {
+        cardResult.visibility = View.GONE
+        tvStatus.visibility = View.GONE
+        progressBar.visibility = View.GONE
+        llFormats.removeAllViews()
+        etUrl.setText("")
+        platformsContainer?.visibility = View.VISIBLE
+    }
+
+    private fun fetchMediaInfo(mediaUrl: String) {
+        progressBar.isIndeterminate = true
+        progressBar.visibility = View.VISIBLE
+        tvStatus.visibility = View.GONE
+        cardResult.visibility = View.GONE
+        platformsContainer?.visibility = View.GONE
+        llFormats.removeAllViews()
+        btnFetch.isEnabled = false
+
+        val jsonBody = JSONObject().put("url", mediaUrl).toString()
+        val body = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType())
+
+        val request = Request.Builder()
+            .url(apiUrl)
+            .post(body)
+            .build()
+
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    btnFetch.isEnabled = true
+                    progressBar.visibility = View.GONE
+                    platformsContainer?.visibility = View.VISIBLE
+                    showStatus("Network error: ${e.message}", isError = true)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val responseText = response.body?.string().orEmpty()
+                runOnUiThread {
+                    btnFetch.isEnabled = true
+                    progressBar.visibility = View.GONE
+                    if (!response.isSuccessful) {
+                        platformsContainer?.visibility = View.VISIBLE
+                        showStatus("Server error (${response.code})", isError = true)
+                        return@runOnUiThread
+                    }
+                    parseAndShowResult(responseText)
+                }
+            }
+        })
+    }
+
+    private fun parseAndShowResult(jsonStr: String) {
+        try {
+            val obj = JSONObject(jsonStr)
+            val title = obj.optString("title", "Media")
+            val thumbnail = obj.optString("thumbnail", "")
+
+            tvTitle.text = title
+            tvTitle.setTextColor(Color.WHITE)
+
+            if (thumbnail.isNotEmpty()) {
+                Glide.with(this).load(thumbnail).into(ivThumbnail)
+            }
+
+            var addedAnyOption = false
+
+            // 1. Check for Bulk Photos (1 to 20 photos from carousel/images array)
+            val photoUrls = mutableListOf<String>()
+            val imagesArr = obj.optJSONArray("images") ?: obj.optJSONArray("photos")
+            if (imagesArr != null) {
+                for (i in 0 until minOf(imagesArr.length(), 20)) {
+                    val item = imagesArr.opt(i)
+                    val pUrl = when (item) {
+                        is String -> item
+                        is JSONObject -> item.optString("url", "")
+                        else -> ""
+                    }
+                    if (pUrl.isNotEmpty()) photoUrls.add(pUrl)
+                }
+            }
+
+            if (photoUrls.isNotEmpty()) {
+                addedAnyOption = true
+                if (thumbnail.isEmpty()) {
+                    Glide.with(this).load(photoUrls.first()).into(ivThumbnail)
+                }
+
+                // Download All button (Bulk up to 20)
+                if (photoUrls.size > 1) {
+                    val btnAll = MaterialButton(this).apply {
+                        text = "Download All ${photoUrls.size} Photos"
+                        setBackgroundColor(Color.parseColor("#00B894"))
+                        setTextColor(Color.WHITE)
+                        elevation = dpToPx(6).toFloat()
+                        cornerRadius = dpToPx(16)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dpToPx(8) }
+                        setOnClickListener {
+                            downloadMultiplePhotos(photoUrls, title)
+                        }
+                    }
+                    llFormats.addView(btnAll)
+                }
+
+                // Individual Photo buttons
+                for ((idx, pUrl) in photoUrls.withIndex()) {
+                    val btn = MaterialButton(this).apply {
+                        text = "Download Photo ${idx + 1} (jpg)"
+                        elevation = dpToPx(4).toFloat()
+                        cornerRadius = dpToPx(16)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dpToPx(8) }
+                        setOnClickListener {
+                            downloadDirectly(pUrl, "${title}_${idx + 1}", "jpg", isImage = true)
+                        }
+                    }
+                    llFormats.addView(btn)
+                }
+            }
+
+            // 2. Check for Video / Audio formats
+            val formats = obj.optJSONArray("formats")
+            if (formats != null && formats.length() > 0) {
+                val list = mutableListOf<JSONObject>()
+                for (i in 0 until formats.length()) {
+                    val f = formats.getJSONObject(i)
+                    if (f.optString("url", "").isNotEmpty()) {
+                        list.add(f)
+                    }
+                }
+
+                list.sortByDescending { it.optInt("height", 0) }
+
+                for ((index, f) in list.withIndex()) {
+                    val downloadUrl = f.optString("url", "")
+                    val height = f.optInt("height", 0)
+                    val resolution = f.optString("resolution", "")
+                    val quality = f.optString("quality", "")
+                        .ifBlank { f.optString("format_note", "") }
+                        .ifBlank { f.optString("format_id", "") }
+                    val ext = f.optString("ext", "mp4")
+                    val isImg = ext.lowercase() in listOf("jpg", "jpeg", "png", "webp")
+
+                    val label = when {
+                        isImg -> "Photo ${index + 1}"
+                        height >= 1080 -> "${height}p Full HD"
+                        height >= 720 -> "${height}p HD"
+                        height > 0 -> "${height}p"
+                        resolution.isNotBlank() && resolution != "null" -> resolution
+                        quality.isNotBlank() && quality != "null" -> quality
+                        else -> "Option ${index + 1}"
+                    }
+
+                    val sizeBytes = f.optLong("filesize", f.optLong("filesize_approx", 0L))
+                    val sizeText = if (sizeBytes > 0) {
+                        val mb = sizeBytes / (1024.0 * 1024.0)
+                        String.format(" • %.1f MB", mb)
+                    } else ""
+
+                    val btn = MaterialButton(this).apply {
+                        text = "Download $label ($ext)$sizeText"
+                        elevation = dpToPx(6).toFloat()
+                        cornerRadius = dpToPx(16)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dpToPx(8) }
+                        setOnClickListener {
+                            downloadDirectly(downloadUrl, title, ext, isImage = isImg)
+                        }
+                    }
+                    llFormats.addView(btn)
+                    addedAnyOption = true
+                }
+            }
+
+            // 3. Fallback direct URL
+            if (!addedAnyOption) {
+                val directUrl = obj.optString("url", "")
+                if (directUrl.isNotEmpty()) {
+                    val isImg = directUrl.lowercase().let {
+                        it.contains(".jpg") || it.contains(".jpeg") || it.contains(".png") || it.contains(".webp")
+                    }
+                    val btn = MaterialButton(this).apply {
+                        text = if (isImg) "Download Photo (jpg)" else "Download Video (mp4)"
+                        elevation = dpToPx(6).toFloat()
+                        cornerRadius = dpToPx(16)
+                        setOnClickListener {
+                            downloadDirectly(directUrl, title, if (isImg) "jpg" else "mp4", isImage = isImg)
+                        }
+                    }
+                    llFormats.addView(btn)
+                    addedAnyOption = true
+                }
+            }
+
+            // 4. Always offer Thumbnail / Cover Photo download if available
+            if (thumbnail.isNotEmpty() && photoUrls.isEmpty()) {
+                val btnThumb = MaterialButton(this).apply {
+                    text = "Download Photo / Thumbnail (jpg)"
+                    setBackgroundColor(Color.parseColor("#0984E3"))
+                    setTextColor(Color.WHITE)
+                    elevation = dpToPx(4).toFloat()
+                    cornerRadius = dpToPx(16)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dpToPx(8) }
+                    setOnClickListener {
+                        downloadDirectly(thumbnail, "${title}_photo", "jpg", isImage = true)
+                    }
+                }
+                llFormats.addView(btnThumb)
+                addedAnyOption = true
+            }
+
+            if (addedAnyOption) {
+                llFormats.addView(createClearButton())
+                cardResult.visibility = View.VISIBLE
+            } else {
+                platformsContainer?.visibility = View.VISIBLE
+                showStatus("No downloadable formats found", isError = true)
+            }
+        } catch (e: Exception) {
+            platformsContainer?.visibility = View.VISIBLE
+            showStatus("Failed to read media info: ${e.message}", isError = true)
+        }
+    }
+
+    private fun createClearButton(): MaterialButton {
+        return MaterialButton(this).apply {
+            text = "Clear"
+            setBackgroundColor(Color.parseColor("#D9534F"))
+            setTextColor(Color.WHITE)
+            elevation = dpToPx(6).toFloat()
+            cornerRadius = dpToPx(16)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dpToPx(14)
+                bottomMargin = dpToPx(4)
+            }
+            setOnClickListener {
+                resetToHome()
+            }
+        }
+    }
+
+    private fun downloadMultiplePhotos(urls: List<String>, title: String) {
+        val total = urls.size
+        var completed = 0
+        progressBar.isIndeterminate = true
+        progressBar.visibility = View.VISIBLE
+        showStatus("Downloading $total photos... please wait", isError = false)
+
+        urls.forEachIndexed { index, url ->
+            downloadDirectly(
+                url = url,
+                title = "${title}_${index + 1}",
+                ext = "jpg",
+                isImage = true,
+                onDone = {
+                    completed++
+                    runOnUiThread {
+                        val percent = (completed * 100) / total
+                        progressBar.isIndeterminate = false
+                        progressBar.max = 100
+                        progressBar.progress = percent
+                        showStatus("Downloaded $completed / $total photos ($percent%)", isError = false)
+                        if (completed >= total) {
+                            progressBar.visibility = View.GONE
+                            showStatus("All $total photos saved to Gallery!", isError = false)
+                            Toast.makeText(this@MainActivity, "$total photos downloaded!", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    private fun downloadDirectly(
+        url: String,
+        title: String,
+        ext: String,
+        isImage: Boolean = false,
+        onDone: (() -> Unit)? = null
+    ) {
+        val safeTitle = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(50)
+        val fileName = "${safeTitle}_${System.currentTimeMillis()}.$ext"
+        val mimeType = when {
+            isImage -> if (ext.equals("png", true)) "image/png" else "image/jpeg"
+            ext.equals("m4a", true) || ext.equals("mp3", true) -> "audio/$ext"
+            else -> "video/mp4"
+        }
+
+        runOnUiThread {
+            progressBar.isIndeterminate = true
+            progressBar.visibility = View.VISIBLE
+            if (onDone == null) {
+                showStatus("Starting download...", isError = false)
+            }
+        }
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+            .header("Accept", "*/*")
+            .build()
+
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    if (onDone == null) {
+                        progressBar.visibility = View.GONE
+                        showStatus("Download failed: ${e.message}", isError = true)
+                    } else {
+                        onDone()
+                    }
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (!response.isSuccessful) {
+                    runOnUiThread {
+                        if (onDone == null) {
+                            progressBar.visibility = View.GONE
+                            showStatus("Download failed (HTTP ${response.code})", isError = true)
+                        } else {
+                            onDone()
+                        }
+                    }
+                    return
+                }
+
+                try {
+                    val body = response.body ?: throw IOException("Empty response body")
+                    val totalBytes = body.contentLength()
+                    val input = body.byteStream()
+
+                    val copyWithProgress = { output: OutputStream ->
+                        val buffer = ByteArray(8 * 1024)
+                        var bytesCopied = 0L
+                        var lastUpdate = 0L
+                        var read = input.read(buffer)
+
+                        while (read >= 0) {
+                            output.write(buffer, 0, read)
+                            bytesCopied += read
+
+                            val now = System.currentTimeMillis()
+                            if (onDone == null && now - lastUpdate > 200) {
+                                lastUpdate = now
+                                val downloadedMb = bytesCopied / (1024.0 * 1024.0)
+                                runOnUiThread {
+                                    if (totalBytes > 0) {
+                                        val percent = ((bytesCopied * 100) / totalBytes).toInt()
+                                        val totalMb = totalBytes / (1024.0 * 1024.0)
+                                        progressBar.isIndeterminate = false
+                                        progressBar.max = 100
+                                        progressBar.progress = percent
+                                        showStatus(
+                                            String.format("Downloading: %d%% (%.1f / %.1f MB)", percent, downloadedMb, totalMb),
+                                            isError = false
+                                        )
+                                    } else {
+                                        showStatus(
+                                            String.format("Downloading: %.1f MB...", downloadedMb),
+                                            isError = false
+                                        )
+                                    }
+                                }
+                            }
+                            read = input.read(buffer)
+                        }
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val collection = if (isImage) {
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        } else {
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                        }
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                            put(
+                                MediaStore.MediaColumns.RELATIVE_PATH,
+                                if (isImage) "${Environment.DIRECTORY_PICTURES}/Mayuri" else Environment.DIRECTORY_DOWNLOADS
+                            )
+                        }
+                        val uri = contentResolver.insert(collection, values)
+                            ?: throw IOException("Could not create file")
+
+                        contentResolver.openOutputStream(uri)?.use { output ->
+                            copyWithProgress(output)
+                        } ?: throw IOException("Could not open output stream")
+                    } else {
+                        val dir = if (isImage) {
+                            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Mayuri")
+                        } else {
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                        }
+                        if (!dir.exists()) dir.mkdirs()
+                        val file = File(dir, fileName)
+                        FileOutputStream(file).use { output ->
+                            copyWithProgress(output)
+                        }
+                    }
+
+                    runOnUiThread {
+                        if (onDone == null) {
+                            progressBar.visibility = View.GONE
+                            showStatus(
+                                if (isImage) "Saved to Gallery: $fileName" else "Saved to Downloads: $fileName",
+                                isError = false
+                            )
+                            Toast.makeText(this@MainActivity, "Download complete!", Toast.LENGTH_LONG).show()
+                        } else {
+                            onDone()
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        if (onDone == null) {
+                            progressBar.visibility = View.GONE
+                            showStatus("Save error: ${e.message}", isError = true)
+                        } else {
+                            onDone()
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    private fun showStatus(msg: String, isError: Boolean) {
+        tvStatus.text = msg
+        tvStatus.setTextColor(if (isError) 0xFFD9534F.toInt() else 0xFF28A745.toInt())
+        tvStatus.visibility = View.VISIBLE
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return (dp * resources.displayMetrics.density).toInt()
+    }
+}
