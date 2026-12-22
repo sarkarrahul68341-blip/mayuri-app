@@ -41,7 +41,7 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
-    private val apiUrl = "https://mauyri-api-production.up.railway.app/info"
+    private val apiUrl = "https://positive-clarity-production-ca9dc93e.up.railway.app/info"
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -225,7 +225,6 @@ class MainActivity : AppCompatActivity() {
         parentLayout.addView(container)
         platformsContainer = container
     }
-
     private fun resetToHome() {
         cardResult.visibility = View.GONE
         tvStatus.visibility = View.GONE
@@ -459,7 +458,6 @@ class MainActivity : AppCompatActivity() {
             showStatus("Failed to read media info: ${e.message}", isError = true)
         }
     }
-
     private fun createClearButton(): MaterialButton {
         return MaterialButton(this).apply {
             text = "Clear"
