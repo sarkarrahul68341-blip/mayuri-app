@@ -404,6 +404,13 @@ class MainActivity : AppCompatActivity() {
                 "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         }
 
+        val loadUrl = if (targetUrl.contains("instagram.com/") && !targetUrl.contains("/embed")) {
+            val base = targetUrl.substringBefore("?").trimEnd('/')
+            "$base/embed/"
+        } else {
+            targetUrl
+        }
+
         val timeoutRunnable = Runnable {
             if (!isFound) {
                 isFound = true
@@ -413,7 +420,7 @@ class MainActivity : AppCompatActivity() {
                 onError("Could not extract media (try again)")
             }
         }
-        mainHandler.postDelayed(timeoutRunnable, 20000)
+        mainHandler.postDelayed(timeoutRunnable, 25000)
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -483,16 +490,17 @@ class MainActivity : AppCompatActivity() {
                             return '';
                         }
 
-                        var seen = {};
-                        var photoList = [];
+                        var seen = window.__mayuriSeen || {};
+                        var list = window.__mayuriList || [];
 
                         function addPhoto(u) {
                             if (!u || !u.startsWith('http')) return;
                             var clean = u.replace(/\\u0026/g, '&').replace(/\\\//g, '/');
                             var key = clean.split('?')[0];
+                            if (clean.indexOf('s150x150') !== -1 || clean.indexOf('s320x320') !== -1) return;
                             if (!seen[key]) {
                                 seen[key] = true;
-                                photoList.push(clean);
+                                list.push(clean);
                             }
                         }
 
@@ -512,47 +520,63 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
 
-                        if (photoList.length === 0) {
-                            var og = document.querySelector('meta[property="og:image"]');
-                            if (og && og.content) addPhoto(og.content);
+                        window.__mayuriSeen = seen;
+                        window.__mayuriList = list;
+
+                        var nextBtn = document.querySelector('button[aria-label*="Next"]') ||
+                                      document.querySelector('a.coreSpriteRightChevron') ||
+                                      document.querySelector('.EmbedSidecar a') ||
+                                      document.querySelector('div[role="button"] svg[aria-label*="Next"]')?.closest('div[role="button"]');
+                        if (nextBtn) {
+                            nextBtn.click();
                         }
 
-                        return photoList.length > 0 ? ('IMGS:' + photoList.join('|||')) : '';
+                        return list.length > 0 ? ('IMGS:' + list.join('|||')) : '';
                     })();
                 """.trimIndent()
 
-                mainHandler.postDelayed({
-                    if (isFound) return@postDelayed
-                    view?.evaluateJavascript(js) { result ->
-                        if (isFound) return@evaluateJavascript
-                        val clean = result?.trim('"')?.replace("\\u0026", "&")?.replace("\\/", "/") ?: ""
-                        if (clean.startsWith("VID:")) {
-                            val parts = clean.removePrefix("VID:").split("|||")
-                            val hd = parts.getOrNull(0).orEmpty()
-                            val sd = parts.getOrNull(1).takeIf { !it.isNullOrEmpty() }
-                            if (hd.isNotEmpty()) {
-                                isFound = true
-                                mainHandler.removeCallbacks(timeoutRunnable)
-                                webView.destroy()
-                                hiddenWebView = null
-                                onSuccess(listOf(hd), sd, true)
+                var attempts = 0
+                val poller = object : Runnable {
+                    override fun run() {
+                        if (isFound) return
+                        attempts++
+                        view?.evaluateJavascript(js) { result ->
+                            if (isFound) return@evaluateJavascript
+                            val clean = result?.trim('"')?.replace("\\u0026", "&")?.replace("\\/", "/") ?: ""
+                            if (clean.startsWith("VID:")) {
+                                val parts = clean.removePrefix("VID:").split("|||")
+                                val hd = parts.getOrNull(0).orEmpty()
+                                val sd = parts.getOrNull(1).takeIf { !it.isNullOrEmpty() }
+                                if (hd.isNotEmpty()) {
+                                    isFound = true
+                                    mainHandler.removeCallbacks(timeoutRunnable)
+                                    webView.destroy()
+                                    hiddenWebView = null
+                                    onSuccess(listOf(hd), sd, true)
+                                    return@evaluateJavascript
+                                }
+                            } else if (clean.startsWith("IMGS:") && attempts >= 5) {
+                                val list = clean.removePrefix("IMGS:").split("|||").filter { it.startsWith("http") }
+                                if (list.isNotEmpty()) {
+                                    isFound = true
+                                    mainHandler.removeCallbacks(timeoutRunnable)
+                                    webView.destroy()
+                                    hiddenWebView = null
+                                    onSuccess(list, null, false)
+                                    return@evaluateJavascript
+                                }
                             }
-                        } else if (clean.startsWith("IMGS:")) {
-                            val list = clean.removePrefix("IMGS:").split("|||").filter { it.startsWith("http") }
-                            if (list.isNotEmpty()) {
-                                isFound = true
-                                mainHandler.removeCallbacks(timeoutRunnable)
-                                webView.destroy()
-                                hiddenWebView = null
-                                onSuccess(list, null, false)
+                            if (attempts < 6) {
+                                mainHandler.postDelayed(this, 1200)
                             }
                         }
                     }
-                }, 1500)
+                }
+                mainHandler.postDelayed(poller, 1200)
             }
         }
 
-        webView.loadUrl(targetUrl)
+        webView.loadUrl(loadUrl)
     }
 
     private fun parseAndShowResult(jsonStr: String) {
@@ -573,7 +597,7 @@ class MainActivity : AppCompatActivity() {
             val photoUrls = mutableListOf<String>()
             val imagesArr = obj.optJSONArray("images") ?: obj.optJSONArray("photos")
             if (imagesArr != null) {
-                for (i in 0 until minOf(imagesArr.length(), 20)) {
+                for (i in 0 until imagesArr.length()) {
                     val item = imagesArr.opt(i)
                     val pUrl = when (item) {
                         is String -> item
