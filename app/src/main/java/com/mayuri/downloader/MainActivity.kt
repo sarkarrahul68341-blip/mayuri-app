@@ -49,6 +49,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
@@ -74,6 +75,7 @@ class MainActivity : AppCompatActivity() {
     private var hiddenWebView: WebView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val capturedMediaUrls = linkedSetOf<String>()
+    private val capturedPhotoUrls = linkedSetOf<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -134,7 +136,6 @@ class MainActivity : AppCompatActivity() {
             true
         }
     }
-
     private fun add3DSupportedPlatformsSection() {
         val parentLayout = cardResult.parent as? ViewGroup ?: return
 
@@ -248,6 +249,7 @@ class MainActivity : AppCompatActivity() {
         etUrl.setText("")
         platformsContainer?.visibility = View.VISIBLE
     }
+
     private fun fetchMediaInfo(mediaUrl: String) {
         progressBar.isIndeterminate = true
         progressBar.visibility = View.VISIBLE
@@ -381,7 +383,6 @@ class MainActivity : AppCompatActivity() {
         }
         tryHiddenWebViewFallback(targetUrl)
     }
-
     private fun showDirectResult(mediaUrls: List<String>, sdUrl: String?, isVideo: Boolean) {
         btnFetch.isEnabled = true
         progressBar.visibility = View.GONE
@@ -467,6 +468,7 @@ class MainActivity : AppCompatActivity() {
         llFormats.addView(createClearButton())
         cardResult.visibility = View.VISIBLE
     }
+
     private fun tryHiddenWebViewFallback(targetUrl: String) {
         showStatus("Trying browser extraction...", isError = false)
         extractWithHiddenWebView(
@@ -550,6 +552,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun openInAppSniffer(targetUrl: String) {
         capturedMediaUrls.clear()
+        capturedPhotoUrls.clear()
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
 
@@ -602,6 +605,15 @@ class MainActivity : AppCompatActivity() {
                         if (clean.startsWith("http")) {
                             synchronized(capturedMediaUrls) { capturedMediaUrls.add(clean) }
                         }
+                    } else if (
+                        reqUrl.startsWith("http") &&
+                        (reqUrl.contains(".jpg") || reqUrl.contains(".jpeg") || reqUrl.contains(".webp")) &&
+                        !reqUrl.contains("s150x150") &&
+                        !reqUrl.contains("s320x320") &&
+                        !reqUrl.contains("profile") &&
+                        !reqUrl.contains("static.")
+                    ) {
+                        synchronized(capturedPhotoUrls) { capturedPhotoUrls.add(reqUrl) }
                     }
                     return super.shouldInterceptRequest(view, request)
                 }
@@ -651,12 +663,19 @@ class MainActivity : AppCompatActivity() {
                     ?.filter { it.startsWith("http") }
                     .orEmpty()
 
-                val allVideos = capturedMediaUrls.filter {
-                    it.contains(".mp4") || it.contains("mime_type=video") || it.contains(".m3u8")
+                val allVideos = synchronized(capturedMediaUrls) {
+                    capturedMediaUrls.filter {
+                        it.contains(".mp4") || it.contains("mime_type=video") || it.contains(".m3u8")
+                    }
                 }
-                val allPhotos = domUrls.filterNot {
+                val mergedPhotos = linkedMapOf<String, String>()
+                domUrls.filterNot {
                     it.contains(".mp4") || it.contains("mime_type=video") || it.contains(".m3u8")
+                }.forEach { mergedPhotos.putIfAbsent(it.substringBefore("?"), it) }
+                synchronized(capturedPhotoUrls) {
+                    capturedPhotoUrls.forEach { mergedPhotos.putIfAbsent(it.substringBefore("?"), it) }
                 }
+                val allPhotos = mergedPhotos.values.toList()
 
                 dialog.dismiss()
                 webView.destroy()
@@ -674,6 +693,8 @@ class MainActivity : AppCompatActivity() {
         bar.addView(makeBtn("Logout", "#6C757D") {
             cookieManager.removeAllCookies(null)
             cookieManager.flush()
+            synchronized(capturedMediaUrls) { capturedMediaUrls.clear() }
+            synchronized(capturedPhotoUrls) { capturedPhotoUrls.clear() }
             Toast.makeText(this, "Sessions cleared", Toast.LENGTH_SHORT).show()
         })
         bar.addView(makeBtn("Close", "#D9534F") {
@@ -797,18 +818,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun downloadMultiplePhotos(urls: List<String>, title: String) {
         val total = urls.size
-        var completed = 0
+        val done = AtomicInteger(0)
+        val ok = AtomicInteger(0)
+        val failed = AtomicInteger(0)
+
         progressBar.isIndeterminate = true
         progressBar.visibility = View.VISIBLE
         showStatus("Downloading $total photos...", isError = false)
 
         urls.forEachIndexed { index, url ->
-            downloadDirectly(url, "${title}_${index + 1}", "jpg", isImage = true) {
-                completed++
-                runOnUiThread {
-                    if (completed >= total) {
-                        progressBar.visibility = View.GONE
-                        showStatus("All $total photos saved to Gallery!", isError = false)
+            downloadDirectly(url, "${title}_${index + 1}", "jpg", isImage = true) { success ->
+                if (success) ok.incrementAndGet() else failed.incrementAndGet()
+                val finished = done.incrementAndGet()
+                if (finished >= total) {
+                    progressBar.visibility = View.GONE
+                    val f = failed.get()
+                    val s = ok.get()
+                    if (f == 0) {
+                        showStatus("All $s photos saved to Gallery!", isError = false)
+                    } else {
+                        showStatus("Saved $s/$total photos ($f failed)", isError = true)
                     }
                 }
             }
@@ -820,7 +849,7 @@ class MainActivity : AppCompatActivity() {
         title: String,
         ext: String,
         isImage: Boolean = false,
-        onDone: (() -> Unit)? = null
+        onDone: ((Boolean) -> Unit)? = null
     ) {
         val safeTitle = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(50)
         val fileName = "${safeTitle}_${System.currentTimeMillis()}.$ext"
@@ -834,14 +863,16 @@ class MainActivity : AppCompatActivity() {
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
-                    onDone?.invoke() ?: showStatus("Download failed: ${e.message}", isError = true)
+                    if (onDone != null) onDone(false)
+                    else showStatus("Download failed: ${e.message}", isError = true)
                 }
             }
 
             override fun onResponse(call: Call, response: Response) {
                 if (!response.isSuccessful) {
                     runOnUiThread {
-                        onDone?.invoke() ?: showStatus("Download failed (HTTP ${response.code})", isError = true)
+                        if (onDone != null) onDone(false)
+                        else showStatus("Download failed (HTTP ${response.code})", isError = true)
                     }
                     return
                 }
@@ -883,7 +914,9 @@ class MainActivity : AppCompatActivity() {
 
                     runOnUiThread {
                         progressBar.visibility = View.GONE
-                        onDone?.invoke() ?: run {
+                        if (onDone != null) {
+                            onDone(true)
+                        } else {
                             showStatus(
                                 if (isImage) "Saved to Gallery: Pictures/Mayuri" else "Saved to Gallery: Movies/Mayuri",
                                 isError = false
@@ -894,7 +927,8 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     runOnUiThread {
                         progressBar.visibility = View.GONE
-                        onDone?.invoke() ?: showStatus("Save error: ${e.message}", isError = true)
+                        if (onDone != null) onDone(false)
+                        else showStatus("Save error: ${e.message}", isError = true)
                     }
                 }
             }
