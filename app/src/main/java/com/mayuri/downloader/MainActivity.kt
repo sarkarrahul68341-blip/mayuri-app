@@ -678,6 +678,39 @@ class MainActivity : AppCompatActivity() {
                 val allPhotos = mergedPhotos.values.toList()
 
                 dialog.dismiss()
+                webView.destroy()
+
+                when {
+                    allVideos.isNotEmpty() -> showDirectResult(listOf(allVideos.first()), null, isVideo = true)
+                    allPhotos.isNotEmpty() -> showDirectResult(allPhotos, null, isVideo = false)
+                    else -> {
+                        platformsContainer?.visibility = View.VISIBLE
+                        showStatus("Nothing parsed — login/scroll the post first", isError = true)
+                    }
+                }
+            }
+        })
+        bar.addView(makeBtn("Logout", "#6C757D") {
+            cookieManager.removeAllCookies(null)
+            cookieManager.flush()
+            synchronized(capturedMediaUrls) { capturedMediaUrls.clear() }
+            synchronized(capturedPhotoUrls) { capturedPhotoUrls.clear() }
+            Toast.makeText(this, "Sessions cleared", Toast.LENGTH_SHORT).show()
+        })
+        bar.addView(makeBtn("Close", "#D9534F") {
+            cookieManager.flush()
+            dialog.dismiss()
+            webView.destroy()
+            platformsContainer?.visibility = View.VISIBLE
+        })
+
+        scrollBar.addView(bar)
+        root.addView(scrollBar)
+        root.addView(webView)
+        dialog.setContentView(root)
+        dialog.show()
+        webView.loadUrl(targetUrl)
+    }
     private fun parseAndShowResult(jsonStr: String) {
         try {
             val obj = JSONObject(jsonStr)
