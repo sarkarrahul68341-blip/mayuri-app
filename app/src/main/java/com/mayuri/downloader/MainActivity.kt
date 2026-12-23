@@ -85,28 +85,23 @@ class MainActivity : AppCompatActivity() {
         tvTitle = findViewById(R.id.tvTitle)
         llFormats = findViewById(R.id.llFormats)
 
-        // Fix link input text & hint visibility
         etUrl.setTextColor(Color.parseColor("#1E1E2E"))
         etUrl.setHintTextColor(Color.parseColor("#6E6E85"))
 
-        // Fix Paste button visibility (High contrast 3D look)
         btnPaste.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#5B46E8"))
         btnPaste.setTextColor(Color.WHITE)
         btnPaste.strokeWidth = 0
         btnPaste.elevation = dpToPx(6).toFloat()
 
-        // Get Media button 3D polish
         btnFetch.text = "Get Media"
         btnFetch.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2B2B3D"))
         btnFetch.setTextColor(Color.WHITE)
         btnFetch.elevation = dpToPx(8).toFloat()
 
-        // Video/Photo card polish
         tvTitle.setTextColor(Color.WHITE)
         cardResult.cardElevation = dpToPx(12).toFloat()
         cardResult.radius = dpToPx(20).toFloat()
 
-        // Add 3D Supported Platforms (Videos + Photos)
         add3DSupportedPlatformsSection()
 
         btnPaste.setOnClickListener {
@@ -266,7 +261,6 @@ class MainActivity : AppCompatActivity() {
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
-                    // Server fail hone par Hidden WebView se phone IP par try karo
                     tryHiddenWebViewFallback(mediaUrl)
                 }
             }
@@ -275,7 +269,6 @@ class MainActivity : AppCompatActivity() {
                 val responseText = response.body?.string().orEmpty()
                 runOnUiThread {
                     if (!response.isSuccessful) {
-                        // Server error (400 etc.) aane par Hidden WebView fallback chalao
                         tryHiddenWebViewFallback(mediaUrl)
                         return@runOnUiThread
                     }
@@ -296,7 +289,7 @@ class MainActivity : AppCompatActivity() {
                 progressBar.visibility = View.GONE
                 tvStatus.visibility = View.GONE
 
-                tvTitle.text = if (isVideo) "Direct Video" else "Direct Photo"
+                tvTitle.text = if (isVideo) "Direct Video" else "Direct HD Photo"
                 tvTitle.setTextColor(Color.WHITE)
 
                 if (!isVideo) {
@@ -305,7 +298,7 @@ class MainActivity : AppCompatActivity() {
 
                 llFormats.removeAllViews()
                 val btn = MaterialButton(this).apply {
-                    text = if (isVideo) "Download Video (mp4)" else "Download Photo (jpg)"
+                    text = if (isVideo) "Download Video (mp4)" else "Download HD Photo (jpg)"
                     setBackgroundColor(Color.parseColor("#00B894"))
                     setTextColor(Color.WHITE)
                     elevation = dpToPx(6).toFloat()
@@ -395,37 +388,77 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 if (isFound) return
 
+                val isVideoLink = targetUrl.contains("/reel/", true) ||
+                        targetUrl.contains("/reels/", true) ||
+                        targetUrl.contains("/videos/", true) ||
+                        targetUrl.contains("/watch", true) ||
+                        targetUrl.contains("fb.watch", true)
+
                 val js = """
                     (function() {
-                        var vid = document.querySelector('meta[property="og:video"]') || document.querySelector('video');
+                        var vid = document.querySelector('meta[property="og:video"]') ||
+                                  document.querySelector('meta[property="og:video:url"]') ||
+                                  document.querySelector('meta[property="og:video:secure_url"]') ||
+                                  document.querySelector('video');
                         if (vid && (vid.content || vid.src) && !(vid.src || '').startsWith('blob:')) {
                             return 'VID:' + (vid.content || vid.src);
                         }
-                        var img = document.querySelector('meta[property="og:image"]');
-                        if (img && img.content) {
-                            return 'IMG:' + img.content;
+                        var src = document.querySelector('video source');
+                        if (src && src.src && !src.src.startsWith('blob:')) {
+                            return 'VID:' + src.src;
                         }
-                        return '';
+
+                        var hasVideoTag = document.querySelector('video') !== null;
+                        if (${isVideoLink} || hasVideoTag) {
+                            return '';
+                        }
+
+                        var bestUrl = '';
+                        var maxArea = 0;
+                        var imgs = document.querySelectorAll('img');
+                        for (var i = 0; i < imgs.length; i++) {
+                            var img = imgs[i];
+                            var w = img.naturalWidth || 0;
+                            var h = img.naturalHeight || 0;
+                            var area = w * h;
+                            var s = img.currentSrc || img.src || '';
+                            if (w >= 400 && h >= 400 && area > maxArea && s.startsWith('http')) {
+                                maxArea = area;
+                                bestUrl = s;
+                            }
+                        }
+
+                        if (!bestUrl) {
+                            var og = document.querySelector('meta[property="og:image"]');
+                            if (og && og.content) {
+                                return 'IMG:' + og.content;
+                            }
+                        }
+
+                        return bestUrl ? ('IMG:' + bestUrl) : '';
                     })();
                 """.trimIndent()
 
-                view?.evaluateJavascript(js) { result ->
-                    if (isFound) return@evaluateJavascript
-                    val clean = result?.trim('"')?.replace("\\u0026", "&")?.replace("\\/", "/") ?: ""
-                    if (clean.startsWith("VID:")) {
-                        isFound = true
-                        mainHandler.removeCallbacks(timeoutRunnable)
-                        webView.destroy()
-                        hiddenWebView = null
-                        onSuccess(clean.removePrefix("VID:"), true)
-                    } else if (clean.startsWith("IMG:")) {
-                        isFound = true
-                        mainHandler.removeCallbacks(timeoutRunnable)
-                        webView.destroy()
-                        hiddenWebView = null
-                        onSuccess(clean.removePrefix("IMG:"), false)
+                mainHandler.postDelayed({
+                    if (isFound) return@postDelayed
+                    view?.evaluateJavascript(js) { result ->
+                        if (isFound) return@evaluateJavascript
+                        val clean = result?.trim('"')?.replace("\\u0026", "&")?.replace("\\/", "/") ?: ""
+                        if (clean.startsWith("VID:")) {
+                            isFound = true
+                            mainHandler.removeCallbacks(timeoutRunnable)
+                            webView.destroy()
+                            hiddenWebView = null
+                            onSuccess(clean.removePrefix("VID:"), true)
+                        } else if (clean.startsWith("IMG:")) {
+                            isFound = true
+                            mainHandler.removeCallbacks(timeoutRunnable)
+                            webView.destroy()
+                            hiddenWebView = null
+                            onSuccess(clean.removePrefix("IMG:"), false)
+                        }
                     }
-                }
+                }, 1500)
             }
         }
 
@@ -447,7 +480,6 @@ class MainActivity : AppCompatActivity() {
 
             var addedAnyOption = false
 
-            // 1. Check for Bulk Photos (1 to 20 photos from carousel/images array)
             val photoUrls = mutableListOf<String>()
             val imagesArr = obj.optJSONArray("images") ?: obj.optJSONArray("photos")
             if (imagesArr != null) {
@@ -468,7 +500,6 @@ class MainActivity : AppCompatActivity() {
                     Glide.with(this).load(photoUrls.first()).into(ivThumbnail)
                 }
 
-                // Download All button (Bulk up to 20)
                 if (photoUrls.size > 1) {
                     val btnAll = MaterialButton(this).apply {
                         text = "Download All ${photoUrls.size} Photos"
@@ -487,7 +518,6 @@ class MainActivity : AppCompatActivity() {
                     llFormats.addView(btnAll)
                 }
 
-                // Individual Photo buttons
                 for ((idx, pUrl) in photoUrls.withIndex()) {
                     val btn = MaterialButton(this).apply {
                         text = "Download Photo ${idx + 1} (jpg)"
@@ -504,7 +534,6 @@ class MainActivity : AppCompatActivity() {
                     llFormats.addView(btn)
                 }
             }
-            // 2. Check for Video / Audio formats
             val formats = obj.optJSONArray("formats")
             if (formats != null && formats.length() > 0) {
                 val list = mutableListOf<JSONObject>()
@@ -560,7 +589,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // 3. Fallback direct URL
             if (!addedAnyOption) {
                 val directUrl = obj.optString("url", "")
                 if (directUrl.isNotEmpty()) {
@@ -580,7 +608,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // 4. Always offer Thumbnail / Cover Photo download if available
             if (thumbnail.isNotEmpty() && photoUrls.isEmpty()) {
                 val btnThumb = MaterialButton(this).apply {
                     text = "Download Photo / Thumbnail (jpg)"
@@ -765,14 +792,15 @@ class MainActivity : AppCompatActivity() {
                         val collection = if (isImage) {
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                         } else {
-                            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                         }
                         val values = ContentValues().apply {
                             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                             put(
                                 MediaStore.MediaColumns.RELATIVE_PATH,
-                                if (isImage) "${Environment.DIRECTORY_PICTURES}/Mayuri" else Environment.DIRECTORY_DOWNLOADS
+                                if (isImage) "${Environment.DIRECTORY_PICTURES}/Mayuri"
+                                else "${Environment.DIRECTORY_MOVIES}/Mayuri"
                             )
                         }
                         val uri = contentResolver.insert(collection, values)
@@ -785,7 +813,7 @@ class MainActivity : AppCompatActivity() {
                         val dir = if (isImage) {
                             File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Mayuri")
                         } else {
-                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Mayuri")
                         }
                         if (!dir.exists()) dir.mkdirs()
                         val file = File(dir, fileName)
@@ -798,7 +826,7 @@ class MainActivity : AppCompatActivity() {
                         if (onDone == null) {
                             progressBar.visibility = View.GONE
                             showStatus(
-                                if (isImage) "Saved to Gallery: $fileName" else "Saved to Downloads: $fileName",
+                                if (isImage) "Saved to Gallery: Pictures/Mayuri" else "Saved to Gallery: Movies/Mayuri",
                                 isError = false
                             )
                             Toast.makeText(this@MainActivity, "Download complete!", Toast.LENGTH_LONG).show()
