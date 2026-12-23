@@ -1,5 +1,6 @@
 package com.mayuri.downloader
 
+import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
@@ -10,10 +11,17 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -60,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var llFormats: LinearLayout
 
     private var platformsContainer: LinearLayout? = null
+    private var hiddenWebView: WebView? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -226,6 +236,8 @@ class MainActivity : AppCompatActivity() {
         platformsContainer = container
     }
     private fun resetToHome() {
+        hiddenWebView?.destroy()
+        hiddenWebView = null
         cardResult.visibility = View.GONE
         tvStatus.visibility = View.GONE
         progressBar.visibility = View.GONE
@@ -254,27 +266,170 @@ class MainActivity : AppCompatActivity() {
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
-                    btnFetch.isEnabled = true
-                    progressBar.visibility = View.GONE
-                    platformsContainer?.visibility = View.VISIBLE
-                    showStatus("Network error: ${e.message}", isError = true)
+                    // Server fail hone par Hidden WebView se phone IP par try karo
+                    tryHiddenWebViewFallback(mediaUrl)
                 }
             }
 
             override fun onResponse(call: Call, response: Response) {
                 val responseText = response.body?.string().orEmpty()
                 runOnUiThread {
-                    btnFetch.isEnabled = true
-                    progressBar.visibility = View.GONE
                     if (!response.isSuccessful) {
-                        platformsContainer?.visibility = View.VISIBLE
-                        showStatus("Server error (${response.code})", isError = true)
+                        // Server error (400 etc.) aane par Hidden WebView fallback chalao
+                        tryHiddenWebViewFallback(mediaUrl)
                         return@runOnUiThread
                     }
+                    btnFetch.isEnabled = true
+                    progressBar.visibility = View.GONE
                     parseAndShowResult(responseText)
                 }
             }
         })
+    }
+
+    private fun tryHiddenWebViewFallback(targetUrl: String) {
+        showStatus("Trying direct phone mode...", isError = false)
+        extractWithHiddenWebView(
+            targetUrl = targetUrl,
+            onSuccess = { mediaUrl, isVideo ->
+                btnFetch.isEnabled = true
+                progressBar.visibility = View.GONE
+                tvStatus.visibility = View.GONE
+
+                tvTitle.text = if (isVideo) "Direct Video" else "Direct Photo"
+                tvTitle.setTextColor(Color.WHITE)
+
+                if (!isVideo) {
+                    Glide.with(this).load(mediaUrl).into(ivThumbnail)
+                }
+
+                llFormats.removeAllViews()
+                val btn = MaterialButton(this).apply {
+                    text = if (isVideo) "Download Video (mp4)" else "Download Photo (jpg)"
+                    setBackgroundColor(Color.parseColor("#00B894"))
+                    setTextColor(Color.WHITE)
+                    elevation = dpToPx(6).toFloat()
+                    cornerRadius = dpToPx(16)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dpToPx(8) }
+                    setOnClickListener {
+                        downloadDirectly(
+                            mediaUrl,
+                            "Mayuri_${System.currentTimeMillis()}",
+                            if (isVideo) "mp4" else "jpg",
+                            isImage = !isVideo
+                        )
+                    }
+                }
+                llFormats.addView(btn)
+                llFormats.addView(createClearButton())
+                cardResult.visibility = View.VISIBLE
+            },
+            onError = { errMsg ->
+                btnFetch.isEnabled = true
+                progressBar.visibility = View.GONE
+                platformsContainer?.visibility = View.VISIBLE
+                showStatus(errMsg, isError = true)
+            }
+        )
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun extractWithHiddenWebView(
+        targetUrl: String,
+        onSuccess: (mediaUrl: String, isVideo: Boolean) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        var isFound = false
+        hiddenWebView?.destroy()
+
+        val webView = WebView(this)
+        hiddenWebView = webView
+        webView.visibility = View.GONE
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = true
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            userAgentString =
+                "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+        }
+
+        val timeoutRunnable = Runnable {
+            if (!isFound) {
+                isFound = true
+                webView.stopLoading()
+                webView.destroy()
+                hiddenWebView = null
+                onError("Media not found (private post or unsupported link)")
+            }
+        }
+        mainHandler.postDelayed(timeoutRunnable, 15000)
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val reqUrl = request?.url?.toString() ?: ""
+                if (!isFound &&
+                    (reqUrl.contains(".mp4") || reqUrl.contains("video_url")) &&
+                    !reqUrl.contains("blob:")
+                ) {
+                    isFound = true
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    mainHandler.post {
+                        webView.stopLoading()
+                        webView.destroy()
+                        hiddenWebView = null
+                        onSuccess(reqUrl, true)
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (isFound) return
+
+                val js = """
+                    (function() {
+                        var vid = document.querySelector('meta[property="og:video"]') || document.querySelector('video');
+                        if (vid && (vid.content || vid.src) && !(vid.src || '').startsWith('blob:')) {
+                            return 'VID:' + (vid.content || vid.src);
+                        }
+                        var img = document.querySelector('meta[property="og:image"]');
+                        if (img && img.content) {
+                            return 'IMG:' + img.content;
+                        }
+                        return '';
+                    })();
+                """.trimIndent()
+
+                view?.evaluateJavascript(js) { result ->
+                    if (isFound) return@evaluateJavascript
+                    val clean = result?.trim('"')?.replace("\\u0026", "&")?.replace("\\/", "/") ?: ""
+                    if (clean.startsWith("VID:")) {
+                        isFound = true
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        webView.destroy()
+                        hiddenWebView = null
+                        onSuccess(clean.removePrefix("VID:"), true)
+                    } else if (clean.startsWith("IMG:")) {
+                        isFound = true
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        webView.destroy()
+                        hiddenWebView = null
+                        onSuccess(clean.removePrefix("IMG:"), false)
+                    }
+                }
+            }
+        }
+
+        webView.loadUrl(targetUrl)
     }
 
     private fun parseAndShowResult(jsonStr: String) {
@@ -349,7 +504,6 @@ class MainActivity : AppCompatActivity() {
                     llFormats.addView(btn)
                 }
             }
-
             // 2. Check for Video / Audio formats
             val formats = obj.optJSONArray("formats")
             if (formats != null && formats.length() > 0) {
@@ -458,6 +612,7 @@ class MainActivity : AppCompatActivity() {
             showStatus("Failed to read media info: ${e.message}", isError = true)
         }
     }
+
     private fun createClearButton(): MaterialButton {
         return MaterialButton(this).apply {
             text = "Clear"
@@ -673,5 +828,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun dpToPx(dp: Int): Int {
         return (dp * resources.displayMetrics.density).toInt()
+    }
+
+    override fun onDestroy() {
+        hiddenWebView?.destroy()
+        hiddenWebView = null
+        super.onDestroy()
     }
 }
