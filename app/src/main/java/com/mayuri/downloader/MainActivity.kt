@@ -230,6 +230,7 @@ class MainActivity : AppCompatActivity() {
         parentLayout.addView(container)
         platformsContainer = container
     }
+
     private fun resetToHome() {
         hiddenWebView?.destroy()
         hiddenWebView = null
@@ -240,7 +241,6 @@ class MainActivity : AppCompatActivity() {
         etUrl.setText("")
         platformsContainer?.visibility = View.VISIBLE
     }
-
     private fun fetchMediaInfo(mediaUrl: String) {
         progressBar.isIndeterminate = true
         progressBar.visibility = View.VISIBLE
@@ -308,7 +308,6 @@ class MainActivity : AppCompatActivity() {
                             return
                         }
 
-                        // 1. Check VIDEO URLs (HD / SD)
                         val videoRegexes = listOf(
                             Regex(""""video_url"\s*:\s*"([^"]+)""""),
                             Regex(""""playable_url_quality_hd"\s*:\s*"([^"]+)""""),
@@ -338,7 +337,6 @@ class MainActivity : AppCompatActivity() {
                             return
                         }
 
-                        // 2. Check ALL Carousel / Post HD Photos (no limit)
                         val seenKeys = mutableSetOf<String>()
                         val photoList = mutableListOf<String>()
                         val imgRegexes = listOf(
@@ -467,7 +465,6 @@ class MainActivity : AppCompatActivity() {
         llFormats.addView(createClearButton())
         cardResult.visibility = View.VISIBLE
     }
-
     private fun tryHiddenWebViewFallback(targetUrl: String) {
         showStatus("Trying direct phone mode...", isError = false)
         extractWithHiddenWebView(
@@ -540,7 +537,9 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     val cleanReqUrl = if (reqUrl.contains("&bytestart=")) {
                         reqUrl.substringBefore("&bytestart=").substringBefore("&byteend=")
-                    } else reqUrl
+                    } else {
+                        reqUrl
+                    }
 
                     isFound = true
                     mainHandler.removeCallbacks(timeoutRunnable)
@@ -664,7 +663,41 @@ class MainActivity : AppCompatActivity() {
                                     isFound = true
                                     mainHandler.removeCallbacks(timeoutRunnable)
                                     webView.destroy()
-         private fun parseAndShowResult(jsonStr: String) {
+                                    hiddenWebView = null
+                                    onSuccess(listOf(hd), sd, true)
+                                    return@evaluateJavascript
+                                }
+                            } else if (clean.startsWith("IMGS:")) {
+                                val list = clean.removePrefix("IMGS:").split("|||").filter { it.startsWith("http") }
+                                if (list.size > lastCount) {
+                                    lastCount = list.size
+                                    noNewRounds = 0
+                                } else {
+                                    noNewRounds++
+                                }
+
+                                if (list.isNotEmpty() && (noNewRounds >= 2 || attempts >= 15)) {
+                                    isFound = true
+                                    mainHandler.removeCallbacks(timeoutRunnable)
+                                    webView.destroy()
+                                    hiddenWebView = null
+                                    onSuccess(list, null, false)
+                                    return@evaluateJavascript
+                                }
+                            }
+                            if (attempts < 16) {
+                                mainHandler.postDelayed(this, 700)
+                            }
+                        }
+                    }
+                }
+                mainHandler.postDelayed(poller, 700)
+            }
+        }
+
+        webView.loadUrl(loadUrl)
+    }
+    private fun parseAndShowResult(jsonStr: String) {
         try {
             val obj = JSONObject(jsonStr)
             val title = obj.optString("title", "Media")
