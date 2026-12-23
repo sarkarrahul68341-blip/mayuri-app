@@ -51,8 +51,8 @@ class MainActivity : AppCompatActivity() {
 
     private val apiUrl = "https://positive-clarity-production-ca9dc93e.up.railway.app/info"
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -404,12 +404,8 @@ class MainActivity : AppCompatActivity() {
                 "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         }
 
-        val loadUrl = if (targetUrl.contains("instagram.com/") && !targetUrl.contains("/embed")) {
-            val base = targetUrl.substringBefore("?").trimEnd('/')
-            "$base/embed/"
-        } else {
-            targetUrl
-        }
+        // Seedha original targetUrl load karo (embed block hota hai)
+        val loadUrl = targetUrl
 
         val timeoutRunnable = Runnable {
             if (!isFound) {
@@ -420,7 +416,7 @@ class MainActivity : AppCompatActivity() {
                 onError("Could not extract media (try again)")
             }
         }
-        mainHandler.postDelayed(timeoutRunnable, 25000)
+        mainHandler.postDelayed(timeoutRunnable, 12000)
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -555,7 +551,7 @@ class MainActivity : AppCompatActivity() {
                                     onSuccess(listOf(hd), sd, true)
                                     return@evaluateJavascript
                                 }
-                            } else if (clean.startsWith("IMGS:") && attempts >= 5) {
+                            } else if (clean.startsWith("IMGS:") && attempts >= 2) {
                                 val list = clean.removePrefix("IMGS:").split("|||").filter { it.startsWith("http") }
                                 if (list.isNotEmpty()) {
                                     isFound = true
@@ -566,13 +562,13 @@ class MainActivity : AppCompatActivity() {
                                     return@evaluateJavascript
                                 }
                             }
-                            if (attempts < 6) {
-                                mainHandler.postDelayed(this, 1200)
+                            if (attempts < 4) {
+                                mainHandler.postDelayed(this, 600)
                             }
                         }
                     }
                 }
-                mainHandler.postDelayed(poller, 1200)
+                mainHandler.postDelayed(poller, 600)
             }
         }
 
