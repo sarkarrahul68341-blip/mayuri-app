@@ -284,39 +284,92 @@ class MainActivity : AppCompatActivity() {
         showStatus("Trying direct phone mode...", isError = false)
         extractWithHiddenWebView(
             targetUrl = targetUrl,
-            onSuccess = { mediaUrl, isVideo ->
+            onSuccess = { mediaUrls, sdUrl, isVideo ->
                 btnFetch.isEnabled = true
                 progressBar.visibility = View.GONE
                 tvStatus.visibility = View.GONE
-
-                tvTitle.text = if (isVideo) "Direct Video" else "Direct HD Photo"
-                tvTitle.setTextColor(Color.WHITE)
-
-                if (!isVideo) {
-                    Glide.with(this).load(mediaUrl).into(ivThumbnail)
-                }
-
                 llFormats.removeAllViews()
-                val btn = MaterialButton(this).apply {
-                    text = if (isVideo) "Download Video (mp4)" else "Download HD Photo (jpg)"
-                    setBackgroundColor(Color.parseColor("#00B894"))
-                    setTextColor(Color.WHITE)
-                    elevation = dpToPx(6).toFloat()
-                    cornerRadius = dpToPx(16)
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dpToPx(8) }
-                    setOnClickListener {
-                        downloadDirectly(
-                            mediaUrl,
-                            "Mayuri_${System.currentTimeMillis()}",
-                            if (isVideo) "mp4" else "jpg",
-                            isImage = !isVideo
-                        )
+
+                if (isVideo) {
+                    val hdUrl = mediaUrls.first()
+                    tvTitle.text = "Direct Video"
+                    tvTitle.setTextColor(Color.WHITE)
+
+                    val btnHd = MaterialButton(this).apply {
+                        text = "Download Full HD / HD (mp4)"
+                        setBackgroundColor(Color.parseColor("#00B894"))
+                        setTextColor(Color.WHITE)
+                        elevation = dpToPx(6).toFloat()
+                        cornerRadius = dpToPx(16)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dpToPx(8) }
+                        setOnClickListener {
+                            downloadDirectly(hdUrl, "Mayuri_HD_${System.currentTimeMillis()}", "mp4", isImage = false)
+                        }
+                    }
+                    llFormats.addView(btnHd)
+
+                    if (!sdUrl.isNullOrEmpty() && sdUrl != hdUrl) {
+                        val btnSd = MaterialButton(this).apply {
+                            text = "Download Normal / SD (mp4)"
+                            setBackgroundColor(Color.parseColor("#0984E3"))
+                            setTextColor(Color.WHITE)
+                            elevation = dpToPx(4).toFloat()
+                            cornerRadius = dpToPx(16)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dpToPx(8) }
+                            setOnClickListener {
+                                downloadDirectly(sdUrl, "Mayuri_SD_${System.currentTimeMillis()}", "mp4", isImage = false)
+                            }
+                        }
+                        llFormats.addView(btnSd)
+                    }
+                } else {
+                    tvTitle.text = if (mediaUrls.size > 1) "${mediaUrls.size} HD Photos Found" else "Direct HD Photo"
+                    tvTitle.setTextColor(Color.WHITE)
+                    Glide.with(this).load(mediaUrls.first()).into(ivThumbnail)
+
+                    if (mediaUrls.size > 1) {
+                        val btnAll = MaterialButton(this).apply {
+                            text = "Download All ${mediaUrls.size} Photos"
+                            setBackgroundColor(Color.parseColor("#00B894"))
+                            setTextColor(Color.WHITE)
+                            elevation = dpToPx(6).toFloat()
+                            cornerRadius = dpToPx(16)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dpToPx(8) }
+                            setOnClickListener {
+                                downloadMultiplePhotos(mediaUrls, "Mayuri_Carousel_${System.currentTimeMillis()}")
+                            }
+                        }
+                        llFormats.addView(btnAll)
+                    }
+
+                    for ((idx, pUrl) in mediaUrls.withIndex()) {
+                        val btn = MaterialButton(this).apply {
+                            text = "Download Photo ${idx + 1} (jpg)"
+                            setBackgroundColor(Color.parseColor("#0984E3"))
+                            setTextColor(Color.WHITE)
+                            elevation = dpToPx(4).toFloat()
+                            cornerRadius = dpToPx(16)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dpToPx(8) }
+                            setOnClickListener {
+                                downloadDirectly(pUrl, "Mayuri_Photo_${idx + 1}", "jpg", isImage = true)
+                            }
+                        }
+                        llFormats.addView(btn)
                     }
                 }
-                llFormats.addView(btn)
+
                 llFormats.addView(createClearButton())
                 cardResult.visibility = View.VISIBLE
             },
@@ -332,7 +385,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun extractWithHiddenWebView(
         targetUrl: String,
-        onSuccess: (mediaUrl: String, isVideo: Boolean) -> Unit,
+        onSuccess: (mediaUrls: List<String>, sdUrl: String?, isVideo: Boolean) -> Unit,
         onError: (String) -> Unit
     ) {
         var isFound = false
@@ -357,10 +410,10 @@ class MainActivity : AppCompatActivity() {
                 webView.stopLoading()
                 webView.destroy()
                 hiddenWebView = null
-                onError("Media not found (private post or unsupported link)")
+                onError("Could not extract media (try again)")
             }
         }
-        mainHandler.postDelayed(timeoutRunnable, 15000)
+        mainHandler.postDelayed(timeoutRunnable, 20000)
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -369,8 +422,11 @@ class MainActivity : AppCompatActivity() {
             ): WebResourceResponse? {
                 val reqUrl = request?.url?.toString() ?: ""
                 if (!isFound &&
-                    (reqUrl.contains(".mp4") || reqUrl.contains("video_url")) &&
-                    !reqUrl.contains("blob:")
+                    !reqUrl.contains("blob:") &&
+                    (reqUrl.contains(".mp4") ||
+                        reqUrl.contains("video_url") ||
+                        reqUrl.contains("mime_type=video") ||
+                        reqUrl.contains("bytestart="))
                 ) {
                     isFound = true
                     mainHandler.removeCallbacks(timeoutRunnable)
@@ -378,7 +434,7 @@ class MainActivity : AppCompatActivity() {
                         webView.stopLoading()
                         webView.destroy()
                         hiddenWebView = null
-                        onSuccess(reqUrl, true)
+                        onSuccess(listOf(reqUrl), null, true)
                     }
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -396,16 +452,30 @@ class MainActivity : AppCompatActivity() {
 
                 val js = """
                     (function() {
+                        var html = document.documentElement.innerHTML;
+
+                        var hdMatch = html.match(/"browser_native_hd_url"\s*:\s*"([^"]+)"/) ||
+                                      html.match(/"playable_url_quality_hd"\s*:\s*"([^"]+)"/) ||
+                                      html.match(/"video_url"\s*:\s*"([^"]+)"/);
+                        var sdMatch = html.match(/"browser_native_sd_url"\s*:\s*"([^"]+)"/) ||
+                                      html.match(/"playable_url"\s*:\s*"([^"]+)"/);
+
+                        if (hdMatch && hdMatch[1]) {
+                            var hd = hdMatch[1].replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+                            var sd = (sdMatch && sdMatch[1]) ? sdMatch[1].replace(/\\u0026/g, '&').replace(/\\\//g, '/') : '';
+                            return 'VID:' + hd + '|||' + sd;
+                        }
+                        if (sdMatch && sdMatch[1]) {
+                            var sdOnly = sdMatch[1].replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+                            return 'VID:' + sdOnly + '|||';
+                        }
+
                         var vid = document.querySelector('meta[property="og:video"]') ||
                                   document.querySelector('meta[property="og:video:url"]') ||
                                   document.querySelector('meta[property="og:video:secure_url"]') ||
                                   document.querySelector('video');
                         if (vid && (vid.content || vid.src) && !(vid.src || '').startsWith('blob:')) {
-                            return 'VID:' + (vid.content || vid.src);
-                        }
-                        var src = document.querySelector('video source');
-                        if (src && src.src && !src.src.startsWith('blob:')) {
-                            return 'VID:' + src.src;
+                            return 'VID:' + (vid.content || vid.src) + '|||';
                         }
 
                         var hasVideoTag = document.querySelector('video') !== null;
@@ -413,29 +483,41 @@ class MainActivity : AppCompatActivity() {
                             return '';
                         }
 
-                        var bestUrl = '';
-                        var maxArea = 0;
+                        var seen = {};
+                        var photoList = [];
+
+                        function addPhoto(u) {
+                            if (!u || !u.startsWith('http')) return;
+                            var clean = u.replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+                            var key = clean.split('?')[0];
+                            if (!seen[key]) {
+                                seen[key] = true;
+                                photoList.push(clean);
+                            }
+                        }
+
+                        var re = /"display_url"\s*:\s*"([^"]+)"/g;
+                        var m;
+                        while ((m = re.exec(html)) !== null) {
+                            addPhoto(m[1]);
+                        }
+
                         var imgs = document.querySelectorAll('img');
                         for (var i = 0; i < imgs.length; i++) {
                             var img = imgs[i];
                             var w = img.naturalWidth || 0;
                             var h = img.naturalHeight || 0;
-                            var area = w * h;
-                            var s = img.currentSrc || img.src || '';
-                            if (w >= 400 && h >= 400 && area > maxArea && s.startsWith('http')) {
-                                maxArea = area;
-                                bestUrl = s;
+                            if (w >= 400 && h >= 400) {
+                                addPhoto(img.currentSrc || img.src);
                             }
                         }
 
-                        if (!bestUrl) {
+                        if (photoList.length === 0) {
                             var og = document.querySelector('meta[property="og:image"]');
-                            if (og && og.content) {
-                                return 'IMG:' + og.content;
-                            }
+                            if (og && og.content) addPhoto(og.content);
                         }
 
-                        return bestUrl ? ('IMG:' + bestUrl) : '';
+                        return photoList.length > 0 ? ('IMGS:' + photoList.join('|||')) : '';
                     })();
                 """.trimIndent()
 
@@ -445,17 +527,25 @@ class MainActivity : AppCompatActivity() {
                         if (isFound) return@evaluateJavascript
                         val clean = result?.trim('"')?.replace("\\u0026", "&")?.replace("\\/", "/") ?: ""
                         if (clean.startsWith("VID:")) {
-                            isFound = true
-                            mainHandler.removeCallbacks(timeoutRunnable)
-                            webView.destroy()
-                            hiddenWebView = null
-                            onSuccess(clean.removePrefix("VID:"), true)
-                        } else if (clean.startsWith("IMG:")) {
-                            isFound = true
-                            mainHandler.removeCallbacks(timeoutRunnable)
-                            webView.destroy()
-                            hiddenWebView = null
-                            onSuccess(clean.removePrefix("IMG:"), false)
+                            val parts = clean.removePrefix("VID:").split("|||")
+                            val hd = parts.getOrNull(0).orEmpty()
+                            val sd = parts.getOrNull(1).takeIf { !it.isNullOrEmpty() }
+                            if (hd.isNotEmpty()) {
+                                isFound = true
+                                mainHandler.removeCallbacks(timeoutRunnable)
+                                webView.destroy()
+                                hiddenWebView = null
+                                onSuccess(listOf(hd), sd, true)
+                            }
+                        } else if (clean.startsWith("IMGS:")) {
+                            val list = clean.removePrefix("IMGS:").split("|||").filter { it.startsWith("http") }
+                            if (list.isNotEmpty()) {
+                                isFound = true
+                                mainHandler.removeCallbacks(timeoutRunnable)
+                                webView.destroy()
+                                hiddenWebView = null
+                                onSuccess(list, null, false)
+                            }
                         }
                     }
                 }, 1500)
