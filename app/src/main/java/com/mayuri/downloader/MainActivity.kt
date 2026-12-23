@@ -261,7 +261,7 @@ class MainActivity : AppCompatActivity() {
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
-                    tryHiddenWebViewFallback(mediaUrl)
+                    tryFastDirectApiThenWebView(mediaUrl)
                 }
             }
 
@@ -269,7 +269,7 @@ class MainActivity : AppCompatActivity() {
                 val responseText = response.body?.string().orEmpty()
                 runOnUiThread {
                     if (!response.isSuccessful) {
-                        tryHiddenWebViewFallback(mediaUrl)
+                        tryFastDirectApiThenWebView(mediaUrl)
                         return@runOnUiThread
                     }
                     btnFetch.isEnabled = true
@@ -280,98 +280,200 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun tryFastDirectApiThenWebView(targetUrl: String) {
+        if (targetUrl.contains("instagram.com/", true)) {
+            showStatus("Fast extracting from Instagram...", isError = false)
+            val cleanBase = targetUrl.substringBefore("?").trimEnd('/')
+            val shortcodeMatch = Regex("/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)").find(cleanBase)
+            val shortcode = shortcodeMatch?.groupValues?.getOrNull(1)
+
+            if (shortcode != null) {
+                val embedUrl = "https://www.instagram.com/p/$shortcode/embed/captioned/"
+                val req = Request.Builder()
+                    .url(embedUrl)
+                    .header("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .build()
+
+                client.newCall(req).enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        runOnUiThread { tryHiddenWebViewFallback(targetUrl) }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val html = response.body?.string().orEmpty()
+                        if (!response.isSuccessful || html.isEmpty()) {
+                            runOnUiThread { tryHiddenWebViewFallback(targetUrl) }
+                            return
+                        }
+
+                        // 1. Check VIDEO URLs (HD / SD)
+                        val videoRegexes = listOf(
+                            Regex(""""video_url"\s*:\s*"([^"]+)""""),
+                            Regex(""""playable_url_quality_hd"\s*:\s*"([^"]+)""""),
+                            Regex(""""browser_native_hd_url"\s*:\s*"([^"]+)""""),
+                            Regex(""""browser_native_sd_url"\s*:\s*"([^"]+)""""),
+                            Regex(""""playable_url"\s*:\s*"([^"]+)"""")
+                        )
+                        val foundVideos = mutableListOf<String>()
+                        for (r in videoRegexes) {
+                            r.findAll(html).forEach { m ->
+                                val u = m.groupValues[1]
+                                    .replace("\\u0026", "&")
+                                    .replace("\\/", "/")
+                                    .replace("\\u0025", "%")
+                                if (u.startsWith("http") && !foundVideos.contains(u)) {
+                                    foundVideos.add(u)
+                                }
+                            }
+                        }
+
+                        if (foundVideos.isNotEmpty()) {
+                            val hd = foundVideos.first()
+                            val sd = foundVideos.getOrNull(1)
+                            runOnUiThread {
+                                showDirectResult(listOf(hd), sd, isVideo = true)
+                            }
+                            return
+                        }
+
+                        // 2. Check ALL Carousel / Post HD Photos (no limit)
+                        val seenKeys = mutableSetOf<String>()
+                        val photoList = mutableListOf<String>()
+                        val imgRegexes = listOf(
+                            Regex(""""display_url"\s*:\s*"([^"]+)""""),
+                            Regex("""class="EmbeddedMediaImage"[^>]*src="([^"]+)"""")
+                        )
+                        for (r in imgRegexes) {
+                            r.findAll(html).forEach { m ->
+                                val u = m.groupValues[1]
+                                    .replace("&amp;", "&")
+                                    .replace("\\u0026", "&")
+                                    .replace("\\/", "/")
+                                val key = u.substringBefore("?")
+                                if (u.startsWith("http") &&
+                                    !u.contains("s150x150") &&
+                                    !u.contains("s320x320") &&
+                                    seenKeys.add(key)
+                                ) {
+                                    photoList.add(u)
+                                }
+                            }
+                        }
+
+                        if (photoList.isNotEmpty()) {
+                            runOnUiThread {
+                                showDirectResult(photoList, null, isVideo = false)
+                            }
+                            return
+                        }
+
+                        runOnUiThread { tryHiddenWebViewFallback(targetUrl) }
+                    }
+                })
+                return
+            }
+        }
+        tryHiddenWebViewFallback(targetUrl)
+    }
+
+    private fun showDirectResult(mediaUrls: List<String>, sdUrl: String?, isVideo: Boolean) {
+        btnFetch.isEnabled = true
+        progressBar.visibility = View.GONE
+        tvStatus.visibility = View.GONE
+        llFormats.removeAllViews()
+
+        if (isVideo) {
+            val hdUrl = mediaUrls.first()
+            tvTitle.text = "Direct Video (HD)"
+            tvTitle.setTextColor(Color.WHITE)
+
+            val btnHd = MaterialButton(this).apply {
+                text = "Download Full HD / HD (mp4)"
+                setBackgroundColor(Color.parseColor("#00B894"))
+                setTextColor(Color.WHITE)
+                elevation = dpToPx(6).toFloat()
+                cornerRadius = dpToPx(16)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dpToPx(8) }
+                setOnClickListener {
+                    downloadDirectly(hdUrl, "Mayuri_HD_${System.currentTimeMillis()}", "mp4", isImage = false)
+                }
+            }
+            llFormats.addView(btnHd)
+
+            if (!sdUrl.isNullOrEmpty() && sdUrl != hdUrl) {
+                val btnSd = MaterialButton(this).apply {
+                    text = "Download Normal / SD (mp4)"
+                    setBackgroundColor(Color.parseColor("#0984E3"))
+                    setTextColor(Color.WHITE)
+                    elevation = dpToPx(4).toFloat()
+                    cornerRadius = dpToPx(16)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dpToPx(8) }
+                    setOnClickListener {
+                        downloadDirectly(sdUrl, "Mayuri_SD_${System.currentTimeMillis()}", "mp4", isImage = false)
+                    }
+                }
+                llFormats.addView(btnSd)
+            }
+        } else {
+            tvTitle.text = if (mediaUrls.size > 1) "${mediaUrls.size} HD Photos Found" else "Direct HD Photo"
+            tvTitle.setTextColor(Color.WHITE)
+            Glide.with(this).load(mediaUrls.first()).into(ivThumbnail)
+
+            if (mediaUrls.size > 1) {
+                val btnAll = MaterialButton(this).apply {
+                    text = "Download All ${mediaUrls.size} Photos"
+                    setBackgroundColor(Color.parseColor("#00B894"))
+                    setTextColor(Color.WHITE)
+                    elevation = dpToPx(6).toFloat()
+                    cornerRadius = dpToPx(16)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dpToPx(8) }
+                    setOnClickListener {
+                        downloadMultiplePhotos(mediaUrls, "Mayuri_Carousel_${System.currentTimeMillis()}")
+                    }
+                }
+                llFormats.addView(btnAll)
+            }
+
+            for ((idx, pUrl) in mediaUrls.withIndex()) {
+                val btn = MaterialButton(this).apply {
+                    text = "Download Photo ${idx + 1} (jpg)"
+                    setBackgroundColor(Color.parseColor("#0984E3"))
+                    setTextColor(Color.WHITE)
+                    elevation = dpToPx(4).toFloat()
+                    cornerRadius = dpToPx(16)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dpToPx(8) }
+                    setOnClickListener {
+                        downloadDirectly(pUrl, "Mayuri_Photo_${idx + 1}", "jpg", isImage = true)
+                    }
+                }
+                llFormats.addView(btn)
+            }
+        }
+
+        llFormats.addView(createClearButton())
+        cardResult.visibility = View.VISIBLE
+    }
+
     private fun tryHiddenWebViewFallback(targetUrl: String) {
         showStatus("Trying direct phone mode...", isError = false)
         extractWithHiddenWebView(
             targetUrl = targetUrl,
             onSuccess = { mediaUrls, sdUrl, isVideo ->
-                btnFetch.isEnabled = true
-                progressBar.visibility = View.GONE
-                tvStatus.visibility = View.GONE
-                llFormats.removeAllViews()
-
-                if (isVideo) {
-                    val hdUrl = mediaUrls.first()
-                    tvTitle.text = "Direct Video"
-                    tvTitle.setTextColor(Color.WHITE)
-
-                    val btnHd = MaterialButton(this).apply {
-                        text = "Download Full HD / HD (mp4)"
-                        setBackgroundColor(Color.parseColor("#00B894"))
-                        setTextColor(Color.WHITE)
-                        elevation = dpToPx(6).toFloat()
-                        cornerRadius = dpToPx(16)
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { topMargin = dpToPx(8) }
-                        setOnClickListener {
-                            downloadDirectly(hdUrl, "Mayuri_HD_${System.currentTimeMillis()}", "mp4", isImage = false)
-                        }
-                    }
-                    llFormats.addView(btnHd)
-
-                    if (!sdUrl.isNullOrEmpty() && sdUrl != hdUrl) {
-                        val btnSd = MaterialButton(this).apply {
-                            text = "Download Normal / SD (mp4)"
-                            setBackgroundColor(Color.parseColor("#0984E3"))
-                            setTextColor(Color.WHITE)
-                            elevation = dpToPx(4).toFloat()
-                            cornerRadius = dpToPx(16)
-                            layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT
-                            ).apply { topMargin = dpToPx(8) }
-                            setOnClickListener {
-                                downloadDirectly(sdUrl, "Mayuri_SD_${System.currentTimeMillis()}", "mp4", isImage = false)
-                            }
-                        }
-                        llFormats.addView(btnSd)
-                    }
-                } else {
-                    tvTitle.text = if (mediaUrls.size > 1) "${mediaUrls.size} HD Photos Found" else "Direct HD Photo"
-                    tvTitle.setTextColor(Color.WHITE)
-                    Glide.with(this).load(mediaUrls.first()).into(ivThumbnail)
-
-                    if (mediaUrls.size > 1) {
-                        val btnAll = MaterialButton(this).apply {
-                            text = "Download All ${mediaUrls.size} Photos"
-                            setBackgroundColor(Color.parseColor("#00B894"))
-                            setTextColor(Color.WHITE)
-                            elevation = dpToPx(6).toFloat()
-                            cornerRadius = dpToPx(16)
-                            layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT
-                            ).apply { topMargin = dpToPx(8) }
-                            setOnClickListener {
-                                downloadMultiplePhotos(mediaUrls, "Mayuri_Carousel_${System.currentTimeMillis()}")
-                            }
-                        }
-                        llFormats.addView(btnAll)
-                    }
-
-                    for ((idx, pUrl) in mediaUrls.withIndex()) {
-                        val btn = MaterialButton(this).apply {
-                            text = "Download Photo ${idx + 1} (jpg)"
-                            setBackgroundColor(Color.parseColor("#0984E3"))
-                            setTextColor(Color.WHITE)
-                            elevation = dpToPx(4).toFloat()
-                            cornerRadius = dpToPx(16)
-                            layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT
-                            ).apply { topMargin = dpToPx(8) }
-                            setOnClickListener {
-                                downloadDirectly(pUrl, "Mayuri_Photo_${idx + 1}", "jpg", isImage = true)
-                            }
-                        }
-                        llFormats.addView(btn)
-                    }
-                }
-
-                llFormats.addView(createClearButton())
-                cardResult.visibility = View.VISIBLE
+                showDirectResult(mediaUrls, sdUrl, isVideo)
             },
             onError = { errMsg ->
                 btnFetch.isEnabled = true
@@ -404,8 +506,13 @@ class MainActivity : AppCompatActivity() {
                 "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         }
 
-        // Seedha original targetUrl load karo (embed block hota hai)
-        val loadUrl = targetUrl
+        val isReelLink = targetUrl.contains("/reel/", true) || targetUrl.contains("/reels/", true)
+        val loadUrl = if (isReelLink && targetUrl.contains("instagram.com/") && !targetUrl.contains("/embed")) {
+            val base = targetUrl.substringBefore("?").trimEnd('/')
+            "$base/embed/"
+        } else {
+            targetUrl
+        }
 
         val timeoutRunnable = Runnable {
             if (!isFound) {
@@ -416,7 +523,7 @@ class MainActivity : AppCompatActivity() {
                 onError("Could not extract media (try again)")
             }
         }
-        mainHandler.postDelayed(timeoutRunnable, 12000)
+        mainHandler.postDelayed(timeoutRunnable, 18000)
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -431,13 +538,17 @@ class MainActivity : AppCompatActivity() {
                         reqUrl.contains("mime_type=video") ||
                         reqUrl.contains("bytestart="))
                 ) {
+                    val cleanReqUrl = if (reqUrl.contains("&bytestart=")) {
+                        reqUrl.substringBefore("&bytestart=").substringBefore("&byteend=")
+                    } else reqUrl
+
                     isFound = true
                     mainHandler.removeCallbacks(timeoutRunnable)
                     mainHandler.post {
                         webView.stopLoading()
                         webView.destroy()
                         hiddenWebView = null
-                        onSuccess(listOf(reqUrl), null, true)
+                        onSuccess(listOf(cleanReqUrl), null, true)
                     }
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -447,14 +558,18 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 if (isFound) return
 
-                val isVideoLink = targetUrl.contains("/reel/", true) ||
-                        targetUrl.contains("/reels/", true) ||
+                val isVideoLink = isReelLink ||
                         targetUrl.contains("/videos/", true) ||
                         targetUrl.contains("/watch", true) ||
                         targetUrl.contains("fb.watch", true)
 
                 val js = """
                     (function() {
+                        var vEl = document.querySelector('video');
+                        if (vEl && vEl.paused) {
+                            try { vEl.muted = true; vEl.play(); } catch(e) {}
+                        }
+
                         var html = document.documentElement.innerHTML;
 
                         var hdMatch = html.match(/"browser_native_hd_url"\s*:\s*"([^"]+)"/) ||
@@ -531,6 +646,8 @@ class MainActivity : AppCompatActivity() {
                     })();
                 """.trimIndent()
 
+                var lastCount = 0
+                var noNewRounds = 0
                 var attempts = 0
                 val poller = object : Runnable {
                     override fun run() {
@@ -547,35 +664,7 @@ class MainActivity : AppCompatActivity() {
                                     isFound = true
                                     mainHandler.removeCallbacks(timeoutRunnable)
                                     webView.destroy()
-                                    hiddenWebView = null
-                                    onSuccess(listOf(hd), sd, true)
-                                    return@evaluateJavascript
-                                }
-                            } else if (clean.startsWith("IMGS:") && attempts >= 2) {
-                                val list = clean.removePrefix("IMGS:").split("|||").filter { it.startsWith("http") }
-                                if (list.isNotEmpty()) {
-                                    isFound = true
-                                    mainHandler.removeCallbacks(timeoutRunnable)
-                                    webView.destroy()
-                                    hiddenWebView = null
-                                    onSuccess(list, null, false)
-                                    return@evaluateJavascript
-                                }
-                            }
-                            if (attempts < 4) {
-                                mainHandler.postDelayed(this, 600)
-                            }
-                        }
-                    }
-                }
-                mainHandler.postDelayed(poller, 600)
-            }
-        }
-
-        webView.loadUrl(loadUrl)
-    }
-
-    private fun parseAndShowResult(jsonStr: String) {
+         private fun parseAndShowResult(jsonStr: String) {
         try {
             val obj = JSONObject(jsonStr)
             val title = obj.optString("title", "Media")
@@ -644,6 +733,7 @@ class MainActivity : AppCompatActivity() {
                     llFormats.addView(btn)
                 }
             }
+
             val formats = obj.optJSONArray("formats")
             if (formats != null && formats.length() > 0) {
                 val list = mutableListOf<JSONObject>()
