@@ -281,10 +281,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tryFastDirectApiThenWebView(targetUrl: String) {
+        val isReelOrVideo = targetUrl.contains("/reel/", true) ||
+                targetUrl.contains("/reels/", true) ||
+                targetUrl.contains("/tv/", true) ||
+                targetUrl.contains("/videos/", true) ||
+                targetUrl.contains("/watch", true) ||
+                targetUrl.contains("fb.watch", true)
+
+        if (isReelOrVideo) {
+            tryHiddenWebViewFallback(targetUrl)
+            return
+        }
+
         if (targetUrl.contains("instagram.com/", true)) {
             showStatus("Fast extracting from Instagram...", isError = false)
             val cleanBase = targetUrl.substringBefore("?").trimEnd('/')
-            val shortcodeMatch = Regex("/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)").find(cleanBase)
+            val shortcodeMatch = Regex("/p/([A-Za-z0-9_-]+)").find(cleanBase)
             val shortcode = shortcodeMatch?.groupValues?.getOrNull(1)
 
             if (shortcode != null) {
@@ -360,14 +372,36 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
 
-                        if (photoList.isNotEmpty()) {
+                        if (photoList.size > 1) {
                             runOnUiThread {
                                 showDirectResult(photoList, null, isVideo = false)
                             }
                             return
                         }
 
-                        runOnUiThread { tryHiddenWebViewFallback(targetUrl) }
+                        runOnUiThread {
+                            extractWithHiddenWebView(
+                                targetUrl = targetUrl,
+                                onSuccess = { wvUrls, sdUrl, isVideo ->
+                                    val finalUrls = if (!isVideo && wvUrls.size <= 1 && photoList.isNotEmpty()) {
+                                        photoList
+                                    } else {
+                                        wvUrls
+                                    }
+                                    showDirectResult(finalUrls, sdUrl, isVideo)
+                                },
+                                onError = {
+                                    if (photoList.isNotEmpty()) {
+                                        showDirectResult(photoList, null, isVideo = false)
+                                    } else {
+                                        btnFetch.isEnabled = true
+                                        progressBar.visibility = View.GONE
+                                        platformsContainer?.visibility = View.VISIBLE
+                                        showStatus("Could not extract media (try again)", isError = true)
+                                    }
+                                }
+                            )
+                        }
                     }
                 })
                 return
